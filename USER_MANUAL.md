@@ -49,8 +49,6 @@ Music files carry information about themselves - **tags** - that players use to 
 
 It edits four fields: **Title**, **Artist(s)**, **Album** and **Album artist**. Everything else in your files (cover art, lyrics, track numbers, genre, year, ReplayGain...) is left alone.
 
-<img src="docs/images/screenshot-dark-en.png" alt="Music Tagger Z main window" width="820">
-
 ---
 
 <a id="en-install"></a>
@@ -145,8 +143,6 @@ Imagine a folder `Neon Skyline` with files like `Luna Vega - Neon Skyline.mp3`, 
 **Step 4 - Album info.** Type the album (e.g. `Neon Skyline`) and, if you want, an album artist (e.g. `Various Artists`) in **Album info for many files**, then click **Apply to all**. *Album from folder name* copies the folder's name into the Album box for you.
 
 **Step 5 - Save.** Click **Save all changes**. A window explains what is about to happen and asks for confirmation. After you accept, each file is written safely; rows turn green and say **Saved**, and the log lists every file.
-
-<img src="docs/images/screenshot-light-pt.png" alt="After saving (light theme, Portuguese)" width="820">
 
 *After saving: every row is green and the log reports 6 saved, 0 failed. (Screenshot shown with the light theme and Portuguese interface.)*
 
@@ -485,8 +481,6 @@ O **Music Tagger Z** transforma essa dica em tags de verdade:
 
 Ele edita quatro campos: **Título**, **Artista(s)**, **Álbum** e **Artista do álbum**. Todo o resto dos seus arquivos (capa, letras, número da faixa, gênero, ano, ReplayGain...) é deixado em paz.
 
-<img src="docs/images/screenshot-light-pt.png" alt="Janela principal do Music Tagger Z" width="820">
-
 ---
 
 <a id="pt-install"></a>
@@ -581,8 +575,6 @@ Imagine uma pasta `Neon Skyline` com arquivos como `Luna Vega - Neon Skyline.mp3
 **Passo 4 - Informações do álbum.** Digite o álbum (ex.: `Neon Skyline`) e, se quiser, um artista do álbum (ex.: `Various Artists`) em **Informações do álbum para vários arquivos** e clique em **Aplicar a todos**. *Álbum = nome da pasta* copia o nome da pasta para a caixa Álbum para você.
 
 **Passo 5 - Salvar.** Clique em **Salvar todas as alterações**. Uma janela explica o que vai acontecer e pede confirmação. Depois de aceitar, cada arquivo é gravado com segurança; as linhas ficam verdes e mostram **Salvo**, e o registro lista cada arquivo.
-
-<img src="docs/images/screenshot-light-pt.png" alt="Depois de salvar (tema claro, português)" width="820">
 
 *Depois de salvar: todas as linhas verdes e o registro informando 6 salvos, 0 com falha.*
 
