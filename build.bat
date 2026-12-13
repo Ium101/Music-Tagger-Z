@@ -13,8 +13,9 @@ title Music_Tagger_Z - Build (Windows)
 ::  PyInstaller's --icon flag, so the icon is compiled directly
 ::  into the .exe.
 ::
-::  Dependencies: PyInstaller + mutagen (installed into a temporary
-::  .venv that is removed after a successful build).
+::  Dependencies: PyInstaller + mutagen + Pillow (Pillow powers the
+::  cover preview shown when hovering a row; all installed into a
+::  temporary .venv that is removed after a successful build).
 ::
 ::  Notes carried over from the Z-suite build scripts
 ::  --------------------------------------------------
@@ -216,7 +217,7 @@ if errorlevel 1 (
     pause & exit /b 1
 )
 
-"%VENV_PY%" -m pip install --quiet --upgrade pyinstaller mutagen
+"%VENV_PY%" -m pip install --quiet --upgrade pyinstaller mutagen pillow
 if errorlevel 1 (
     echo  [ERROR] Failed to install dependencies.
     pause & exit /b 1
@@ -290,6 +291,8 @@ echo.
     --hidden-import "mutagen.oggopus" ^
     --hidden-import "mutagen.mp4" ^
     --hidden-import "mutagen.asf" ^
+    --hidden-import "PIL" ^
+    --hidden-import "PIL.Image" ^
     music_tagger_z.py
 
 if errorlevel 1 (

@@ -4,8 +4,9 @@
 #  AND installs a desktop/menu shortcut on Linux
 #
 #  No compiling, no venv. This script installs Music_Tagger_Z's
-#  single runtime dependency (mutagen - tkinter comes from the
-#  system Python) directly into your regular Python installation
+#  runtime dependencies (mutagen, plus Pillow for the cover preview
+#  shown when hovering a row - tkinter comes from the system Python)
+#  directly into your regular Python installation
 #  with `pip install --user`, and points every shortcut at:
 #
 #      python3  music_tagger_z.py
@@ -100,21 +101,36 @@ ok "Source file found"
 banner "Step 1/3 — Installing dependencies"
 "$PYTHON_ABS" -m pip --version &>/dev/null || err "pip not available for $PYTHON_ABS — install it first (e.g. sudo apt-get install python3-pip)."
 
+# pip_install <package>  ->  0 = installed, 1 = failed (message left in $PIP_ERR)
 PIP_ERR="$(mktemp)"
-info "Installing mutagen for $PYTHON_ABS (--user, no venv)"
-if ! "$PYTHON_ABS" -m pip install --user --quiet --upgrade mutagen 2>"$PIP_ERR"; then
+pip_install() {
+    if "$PYTHON_ABS" -m pip install --user --quiet --upgrade "$1" 2>"$PIP_ERR"; then
+        return 0
+    fi
     if grep -qi "externally-managed-environment" "$PIP_ERR"; then
         warn "System Python blocks direct installs (PEP 668) — retrying with --break-system-packages"
-        "$PYTHON_ABS" -m pip install --user --quiet --break-system-packages --upgrade mutagen \
-            || err "pip install failed even with --break-system-packages."
-    else
-        cat "$PIP_ERR" >&2
-        rm -f "$PIP_ERR"
-        err "pip install failed."
+        "$PYTHON_ABS" -m pip install --user --quiet --break-system-packages --upgrade "$1" 2>"$PIP_ERR" && return 0
     fi
+    return 1
+}
+
+info "Installing mutagen for $PYTHON_ABS (--user, no venv)"
+if ! pip_install mutagen; then
+    cat "$PIP_ERR" >&2
+    rm -f "$PIP_ERR"
+    err "pip install mutagen failed."
+fi
+ok "mutagen installed for $PYTHON_ABS"
+
+# Pillow is optional: it only powers the cover preview that pops up when the mouse
+# rests on a row (JPEG covers need it). A failure here must not stop the setup.
+info "Installing Pillow (optional - cover preview on hover)"
+if pip_install pillow; then
+    ok "Pillow installed for $PYTHON_ABS"
+else
+    warn "Pillow could not be installed - the app works, but JPEG cover previews will be unavailable (install later with: $PYTHON_ABS -m pip install --user pillow)"
 fi
 rm -f "$PIP_ERR"
-ok "mutagen installed for $PYTHON_ABS"
 
 # ── 5. Extract built-in icon ───────────────────────────────────────────────────
 banner "Step 2/3 — Extracting built-in icon"
@@ -213,7 +229,7 @@ echo ""
 echo -e "  Runs via  : ${CYAN}$PYTHON_ABS $SCRIPT_DIR/music_tagger_z.py${RESET}"
 echo -e "  Installed : ${CYAN}$BIN_DIR/$EXEC_NAME${RESET} (launchable from PATH)"
 echo ""
-echo "  mutagen was installed into your regular Python"
+echo "  mutagen (and Pillow) were installed into your regular Python"
 echo "  install (--user), not a project-local venv — nothing lingers"
 echo "  in this folder. Re-run this script if you move the project"
 echo "  folder (the shortcuts hardcode the current path)."

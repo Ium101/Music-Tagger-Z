@@ -39,6 +39,7 @@ import re
 import sys
 import shutil
 import base64
+import io
 import hashlib
 import zlib
 import struct
@@ -49,7 +50,7 @@ import datetime
 import configparser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 
 # -- Optional mutagen (required for reading / writing tags) -------------------
@@ -65,6 +66,14 @@ try:
     _MUTAGEN_OK = True
 except ImportError:
     _MUTAGEN_OK = False
+
+# -- Optional Pillow (only used for the cover preview when hovering a row; without it
+#    PNG / GIF covers still show, JPEG ones need Pillow) -----------------------------
+try:
+    from PIL import Image as _PILImage
+    _PIL_OK = True
+except ImportError:
+    _PIL_OK = False
 
 APP_VERSION = "1.0"
 SUPPORTED_EXTS = (".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".mp4", ".wma")
@@ -1022,6 +1031,84 @@ def read_tags(path) -> dict:
 
 
 # =============================================================================
+#  Cover preview (read-only helpers for the hover popup)
+# =============================================================================
+
+def _asf_picture_data(raw: bytes):
+    """Image bytes of a WMA WM/Picture value: type(1) size(4) mime\\0 desc\\0 data."""
+    if len(raw) < 5:
+        return None
+    size = struct.unpack("<I", raw[1:5])[0]
+    pos = 5
+    for _ in range(2):                      # mime type, description: UTF-16LE ending in 00 00
+        while pos + 1 < len(raw) and raw[pos:pos + 2] != b"\x00\x00":
+            pos += 2
+        pos += 2
+    return raw[pos:pos + size] or None
+
+
+def _any_cover(audio, kind):
+    """The front cover if there is one, otherwise the first picture of any type."""
+    data = _front_cover(audio, kind)
+    if data:
+        return data
+    try:
+        t = audio.tags
+        if kind == "mp3":
+            for fr in t.getall("APIC"):
+                return bytes(fr.data)
+        elif kind == "flac":
+            for pic in audio.pictures:
+                return bytes(pic.data)
+        elif kind == "ogg":
+            for raw in audio.get("metadata_block_picture", []):
+                try:
+                    return bytes(Picture(base64.b64decode(raw)).data)
+                except Exception:
+                    continue
+        elif kind == "asf":
+            for attr in (t.get("WM/Picture", []) if t is not None else []):
+                data = _asf_picture_data(bytes(attr.value))
+                if data:
+                    return data
+    except Exception:
+        pass
+    return None
+
+
+def _read_cover_bytes(path):
+    """Open the file read-only and return its cover image bytes (None if it has none)."""
+    audio = mutagen.File(str(path))
+    kind = _kind_of(audio)
+    return _any_cover(audio, kind) if kind else None
+
+
+def _cover_photo(data: bytes, box: int):
+    """Cover bytes -> (tk.PhotoImage no bigger than box x box, original width, height).
+    With Pillow any format works; without it only PNG / GIF (Tk's own decoders)."""
+    if _PIL_OK:
+        im = _PILImage.open(io.BytesIO(data))
+        w, h = im.size
+        try:
+            im.draft("RGB", (box * 2, box * 2))         # JPEG: decode at reduced size (fast)
+        except Exception:
+            pass
+        im.load()
+        im = im.convert("RGBA" if im.mode in ("P", "PA", "LA", "RGBA") else "RGB")
+        resample = getattr(_PILImage, "Resampling", _PILImage).LANCZOS
+        im.thumbnail((box, box), resample)
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return tk.PhotoImage(data=buf.getvalue()), w, h
+    photo = tk.PhotoImage(data=data)                    # TclError for JPEG etc.
+    w, h = photo.width(), photo.height()
+    step = -(-max(w, h) // box)
+    if step > 1:
+        photo = photo.subsample(step)
+    return photo, w, h
+
+
+# =============================================================================
 #  Safe tag writing
 # =============================================================================
 
@@ -1609,6 +1696,9 @@ _STRINGS = {
         "pick_folder": "Choose the music folder", "pick_files": "Choose music files",
         "tip_double": "Double-click to play\nRight-click to show in folder",
         "tip_click": "Click to play\nRight-click to show in folder",
+        "tip_nocover": "This file has no cover image",
+        "tip_nopreview": "Install Pillow to preview this cover:\npip install pillow",
+        "tip_badimg": "The cover image could not be shown",
         "log_folder_err": "Could not open the folder of {name} - {err}",
         "log_play_err": "Could not play {name} - {err}",
         "credits": "Made by Ium101",
@@ -1682,6 +1772,9 @@ _STRINGS = {
         "pick_folder": "Escolha a pasta de músicas", "pick_files": "Escolha os arquivos de música",
         "tip_double": "Clique duas vezes para tocar\nBotão direito para mostrar na pasta",
         "tip_click": "Clique para tocar\nBotão direito para mostrar na pasta",
+        "tip_nocover": "Este arquivo não tem imagem de capa",
+        "tip_nopreview": "Instale o Pillow para ver esta capa:\npip install pillow",
+        "tip_badimg": "Não foi possível mostrar a imagem de capa",
         "log_folder_err": "Não foi possível abrir a pasta de {name} - {err}",
         "log_play_err": "Não foi possível tocar {name} - {err}",
         "credits": "Feito por Ium101",
@@ -1859,8 +1952,15 @@ class App:
         saved = [c for c in str(cfg.get("column_order", "")).split(",") if c]
         if saved and saved[0] == "play" and sorted(saved) == sorted(TREE_COLUMNS):
             self._col_order = saved
+        self._col_widths = {}               # column -> width in px, restored from the .ini
+        for part in str(cfg.get("column_widths", "")).split(","):
+            name, _, val = part.partition(":")
+            if name.strip() in TREE_COLUMNS and val.strip().isdigit():
+                self._col_widths[name.strip()] = min(max(int(val), 20), 3000)
         self._drag = None
         self._tip = self._tip_after = self._tip_cell = None
+        self._cover_cache = OrderedDict()      # (file, mtime) -> thumbnail entry for the hover popup
+        self._cover_box = int(260 * min(2.0, max(1.0, self.root.winfo_fpixels("1i") / 96)))
 
         self._build_ui()
         self._style_ttk()
@@ -2011,6 +2111,8 @@ class App:
         for c, w in zip(cols, (40, 230, 220, 200, 170, 150, 70, 100)):
             self.tree.column(c, width=w, anchor="w", stretch=True)
         self.tree.column("play", minwidth=40, anchor="center", stretch=False)
+        for c, w in self._col_widths.items():                      # user-chosen column widths
+            self.tree.column(c, width=w)
         self.tree.configure(displaycolumns=self._col_order)         # user-chosen column order
         sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
@@ -2198,8 +2300,16 @@ class App:
             "use_first_artist_if_album_artist_empty": self.aa_var.get(),
             "new_mp3_tag_version": f"ID3v2.{self.id3_var.get()}",
             "column_order": ",".join(self._col_order),
+            "column_widths": self._current_col_widths(),
             "cover_image": self._cover["path"] if self._cover else "",
         })
+
+    def _current_col_widths(self) -> str:
+        """'play:40,file:230,...' - the widths the columns have right now."""
+        try:
+            return ",".join(f"{c}:{int(self.tree.column(c, 'width'))}" for c in TREE_COLUMNS)
+        except tk.TclError:                 # tree already destroyed
+            return ",".join(f"{c}:{w}" for c, w in self._col_widths.items())
 
     def _on_close(self):
         if self._loading:
@@ -2677,6 +2787,10 @@ class App:
         if drag and drag["keep"] and not drag["moved"]:     # plain click inside a selection
             self.tree.selection_set(drag["row"])
             self.tree.focus(drag["row"])
+        widths = self._current_col_widths()
+        if widths != getattr(self, "_saved_widths", None):  # a column border was dragged
+            self._saved_widths = widths
+            self._save_cfg()
 
     def _on_tree_double(self, event):
         row, on_play = self._cell_at(event)
@@ -2697,8 +2811,19 @@ class App:
         if (row, on_play) != self._tip_cell:
             self._hide_tip()
             self._tip_cell = (row, on_play)
-            self._tip_after = self.root.after(500, self._show_tip,
-                                              "tip_click" if on_play else "tip_double")
+            if on_play:
+                self._tip_after = self.root.after(500, self._show_tip, "tip_click")
+            else:                                   # anywhere else on the row: its cover image
+                self._tip_after = self.root.after(350, self._show_cover_tip, row)
+
+    def _place_tip(self, tip, x, y):
+        """Put the popup next to the pointer, kept inside the screen."""
+        tip.update_idletasks()
+        w, h = tip.winfo_reqwidth(), tip.winfo_reqheight()
+        sw, sh = tip.winfo_screenwidth(), tip.winfo_screenheight()
+        px = x + 14 if x + 14 + w <= sw else max(0, x - 14 - w)
+        py = y + 18 if y + 18 + h <= sh else max(0, sh - h - 8)
+        tip.wm_geometry(f"+{px}+{py}")
 
     def _show_tip(self, key):
         self._tip_after = None
@@ -2707,7 +2832,68 @@ class App:
         tip.wm_overrideredirect(True)
         tk.Label(tip, text=self.t(key), bg=SURFACE, fg=TEXT, font=UI_FONT(9), padx=8, pady=3,
                  highlightthickness=1, highlightbackground=ACCENT, justify="left").pack()
-        tip.wm_geometry(f"+{x + 14}+{y + 18}")
+        self._place_tip(tip, x, y)
+
+    def _cover_entry(self, tr):
+        """Cached thumbnail of the track's cover: None = no cover, {'photo': None} = the image
+        could not be decoded. A cover that is chosen but not saved yet is previewed too."""
+        if tr.cover is not None:
+            key, data = ("new", id(tr.cover["data"])), tr.cover["data"]
+        else:
+            try:
+                key, data = (str(tr.path), tr.path.stat().st_mtime_ns), None
+            except OSError:
+                return None
+        if key in self._cover_cache:
+            self._cover_cache.move_to_end(key)
+            return self._cover_cache[key]
+        if data is None:
+            try:
+                data = _read_cover_bytes(tr.path)
+            except Exception:
+                data = None
+        entry = None
+        if data:
+            try:
+                photo, w, h = _cover_photo(data, self._cover_box)
+                entry = {"photo": photo, "w": w, "h": h}
+            except Exception:
+                entry = {"photo": None}
+        self._cover_cache[key] = entry
+        while len(self._cover_cache) > 40:
+            self._cover_cache.popitem(last=False)
+        return entry
+
+    def _show_cover_tip(self, row):
+        """Popup with the cover image of the row under the pointer."""
+        self._tip_after = None
+        try:
+            tr = self.tracks[int(row)]
+        except (ValueError, IndexError):
+            return
+        if self._busy:                              # a save is running: leave the files alone
+            return
+        try:
+            entry = self._cover_entry(tr)
+        except Exception:
+            entry = {"photo": None}
+        if entry is None:
+            self._show_tip("tip_nocover")
+            return
+        if entry["photo"] is None:
+            self._show_tip("tip_badimg" if _PIL_OK else "tip_nopreview")
+            return
+        x, y = self.root.winfo_pointerxy()
+        self._tip = tip = tk.Toplevel(self.root)
+        tip.wm_overrideredirect(True)
+        frame = tk.Frame(tip, bg=SURFACE, highlightthickness=1, highlightbackground=ACCENT)
+        frame.pack()
+        pic = tk.Label(frame, image=entry["photo"], bg=SURFACE, bd=0)
+        pic.image = entry["photo"]                  # keep a reference alive
+        pic.pack(padx=6, pady=(6, 2))
+        tk.Label(frame, text=f"{entry['w']} \u00d7 {entry['h']}", bg=SURFACE, fg=MUTED,
+                 font=UI_FONT(8)).pack(pady=(0, 5))
+        self._place_tip(tip, x, y)
 
     def _hide_tip(self, forget=True):
         if self._tip_after:

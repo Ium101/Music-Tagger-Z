@@ -6,7 +6,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[],
-    hiddenimports=['mutagen', 'mutagen.mp3', 'mutagen.id3', 'mutagen.flac', 'mutagen.oggvorbis', 'mutagen.oggopus', 'mutagen.mp4', 'mutagen.asf'],
+    hiddenimports=['mutagen', 'mutagen.mp3', 'mutagen.id3', 'mutagen.flac', 'mutagen.oggvorbis', 'mutagen.oggopus', 'mutagen.mp4', 'mutagen.asf', 'PIL', 'PIL.Image'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -35,5 +35,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['C:/Users/Casa/AppData/Local/Temp/mtz_icon_10227/music_tagger_z.ico'],
+    icon=['C:/Users/Casa/AppData/Local/Temp/mtz_icon_5021/music_tagger_z.ico'],
 )
