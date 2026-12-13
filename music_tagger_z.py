@@ -1410,7 +1410,7 @@ _STRINGS = {
         "opt_backup": "Keep a backup of each original before saving",
         "opt_clean": "Strip junk like (Official Video) from guessed titles",
         "opt_aa": "If album artist is empty, use the first artist",
-        "id3_new": "ID3 for files without tags:", "id3_v23": "v2.3 (most compatible)", "id3_v24": "v2.4",
+        "id3_new": "Tag version for MP3s without tags:", "id3_v23": "ID3v2.3 (most compatible)", "id3_v24": "ID3v2.4",
         "sec_album": "Album info for many files",
         "album": "Album", "album_artist": "Album artist",
         "apply_all": "Apply to all", "apply_sel": "Apply to selected",
@@ -1443,6 +1443,8 @@ _STRINGS = {
         "log_done": "Finished: {ok} saved, {fail} failed.",
         "log_swap_skip": "Swap skipped (no artist): {name}",
         "pick_folder": "Choose the music folder", "pick_files": "Choose music files",
+        "tip_double": "Double-click to play", "tip_click": "Click to play",
+        "log_play_err": "Could not play {name} - {err}",
         "credits": "Made by Ium101",
     },
     "pt": {
@@ -1463,7 +1465,7 @@ _STRINGS = {
         "opt_backup": "Guardar um backup de cada original antes de salvar",
         "opt_clean": "Remover lixo como (Official Video) dos títulos sugeridos",
         "opt_aa": "Se o artista do álbum estiver vazio, usar o primeiro artista",
-        "id3_new": "ID3 para arquivos sem tags:", "id3_v23": "v2.3 (mais compatível)", "id3_v24": "v2.4",
+        "id3_new": "Versão da tag para MP3 sem tags:", "id3_v23": "ID3v2.3 (mais compatível)", "id3_v24": "ID3v2.4",
         "sec_album": "Informações do álbum para vários arquivos",
         "album": "Álbum", "album_artist": "Artista do álbum",
         "apply_all": "Aplicar a todos", "apply_sel": "Aplicar aos selecionados",
@@ -1496,6 +1498,8 @@ _STRINGS = {
         "log_done": "Concluído: {ok} salvo(s), {fail} com falha.",
         "log_swap_skip": "Troca ignorada (sem artista): {name}",
         "pick_folder": "Escolha a pasta de músicas", "pick_files": "Escolha os arquivos de música",
+        "tip_double": "Clique duas vezes para tocar", "tip_click": "Clique para tocar",
+        "log_play_err": "Não foi possível tocar {name} - {err}",
         "credits": "Feito por Ium101",
     },
 }
@@ -1612,7 +1616,8 @@ class App:
         self.backup_var = tk.BooleanVar(value=_b("backup", True))
         self.clean_var = tk.BooleanVar(value=_b("clean_junk", True))
         self.aa_var = tk.BooleanVar(value=_b("aa_fallback", False))
-        self.id3_var = tk.StringVar(value="4" if cfg.get("id3_new") == "4" else "3")
+        saved = cfg.get("new_mp3_tag_version", cfg.get("id3_new", ""))     # id3_new: old 3 / 4 form
+        self.id3_var = tk.StringVar(value="4" if saved in ("ID3v2.4", "4") else "3")
         self.bulk_album = tk.StringVar()
         self.bulk_aa = tk.StringVar()
         self.lang_var = tk.StringVar(value=self.lang)
@@ -1626,6 +1631,9 @@ class App:
         self._base_folder = ""
         self._pending = []
         self._q = queue.Queue()
+        self._custom_order = False     # True once rows were dragged by hand
+        self._drag = None
+        self._tip = self._tip_after = self._tip_cell = None
 
         self._build_ui()
         self._style_ttk()
@@ -1737,7 +1745,7 @@ class App:
         self.cb_pattern.bind("<<ComboboxSelected>>", self._on_pattern_change)
         self._check(r2, "opt_clean", self.clean_var, self._save_cfg).pack(side="left", padx=(10, 0))
         self._label(r2, "id3_new").pack(side="left", padx=(18, 6))
-        self.cb_id3 = ttk.Combobox(r2, state="readonly", width=20, font=UI_FONT(9))
+        self.cb_id3 = ttk.Combobox(r2, state="readonly", width=24, font=UI_FONT(9))
         self.cb_id3.pack(side="left")
         self.cb_id3.bind("<<ComboboxSelected>>", self._on_id3_change)
 
@@ -1763,15 +1771,23 @@ class App:
 
         # -- file list
         mid = tk.Frame(root, bg=BG)
-        cols = ("file", "title", "artists", "album", "albumartist", "status")
+        cols = ("play", "file", "title", "artists", "album", "albumartist", "status")
         self.tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="extended", height=6)
-        for c, w in zip(cols, (250, 240, 200, 170, 150, 100)):
+        for c, w in zip(cols, (40, 230, 220, 200, 170, 150, 100)):
             self.tree.column(c, width=w, anchor="w", stretch=True)
+        self.tree.column("play", minwidth=40, anchor="center", stretch=False)
         sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="left", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<ButtonPress-1>", self._on_tree_press)
+        self.tree.bind("<B1-Motion>", self._on_tree_drag)
+        self.tree.bind("<ButtonRelease-1>", self._on_tree_release)
+        self.tree.bind("<Double-Button-1>", self._on_tree_double)
+        self.tree.bind("<Motion>", self._on_tree_hover)
+        for seq in ("<Leave>", "<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.tree.bind(seq, lambda _e: self._hide_tip())
         for tag, color in (("guess", GOLD), ("edit", ACCENT2), ("saved", GREEN), ("error", RED), ("plain", TEXT)):
             self.tree.tag_configure(tag, foreground=color)
 
@@ -1863,7 +1879,7 @@ class App:
             except tk.TclError:
                 pass
         for c in self.tree["columns"]:
-            self.tree.heading(c, text=self.t("col_" + c if c != "file" else "col_file"))
+            self.tree.heading(c, text="" if c == "play" else self.t("col_" + c))
         self.cb_pattern.configure(values=[self.t("pat_" + k) for k in PATTERN_KEYS])
         self.cb_pattern.current(PATTERN_KEYS.index(self.pattern_key))
         self.cb_id3.configure(values=[self.t("id3_v23"), self.t("id3_v24")])
@@ -1933,13 +1949,14 @@ class App:
         self._save_cfg()
         for i in range(len(self.tracks)):
             self._refresh_row(i)
+        self._float_changed()
 
     def _save_cfg(self):
         _save_config({
             "lang": self.lang, "theme": self.theme_var.get(), "pattern": self.pattern_key,
             "last_folder": self.folder_var.get(), "recursive": self.recursive_var.get(),
             "backup": self.backup_var.get(), "clean_junk": self.clean_var.get(),
-            "aa_fallback": self.aa_var.get(), "id3_new": self.id3_var.get(),
+            "aa_fallback": self.aa_var.get(), "new_mp3_tag_version": f"ID3v2.{self.id3_var.get()}",
         })
 
     def _on_close(self):
@@ -2022,11 +2039,17 @@ class App:
         if batch:
             stems = [t.path.stem for t in batch]
             order, strip = self._batch_params(stems)
+            chosen = [self.tracks[i] for i in self._selected()]
             for t in batch:
                 self._init_fields(t, guess_from_filename(t.path.stem, order, strip, self.clean_var.get()))
-                self.tracks.append(t)
-            self.tracks.sort(key=lambda t: _natural_key(str(t.path)))
+            batch.sort(key=lambda t: _natural_key(str(t.path)))
+            self.tracks.extend(batch)
+            if not self._custom_order:
+                self.tracks.sort(key=lambda t: _natural_key(str(t.path)))
+            self.tracks.sort(key=lambda t: not self._has_changes(t))     # stable
+            self.tree.selection_set([])
             self._rebuild_tree()
+            self.tree.selection_set([str(i) for i, t in enumerate(self.tracks) if t in chosen])
         self._busy = False
         self.progress.configure(value=0)
         self._log(self.t("log_loaded", n=len(batch)), "info")
@@ -2049,7 +2072,7 @@ class App:
         key = self._status_key(tr, plan)
         tag = {"st_error": "error", "st_edit": "edit", "st_guess": "guess",
                "st_saved": "saved"}.get(key, "plain")
-        return (tr.display, tr.fields["title"], tr.fields["artists"], tr.fields["album"],
+        return ("\u25b6", tr.display, tr.fields["title"], tr.fields["artists"], tr.fields["album"],
                 aa, self.t(key)), tag
 
     def _refresh_row(self, i: int):
@@ -2092,7 +2115,149 @@ class App:
             return
         self.tracks = []
         self._base_folder = ""
+        self._custom_order = False
         self._rebuild_tree()
+
+    # ---- order ---------------------------------------------------------------------------
+    def _has_changes(self, tr: Track) -> bool:
+        return bool(build_plan(tr.fields, tr.original, self.aa_var.get()))
+
+    def _reorder(self, new_order):
+        """Show the same files in a new order; the selection follows the files."""
+        if new_order == self.tracks:
+            return
+        chosen = [self.tracks[i] for i in self._selected()]
+        self.tracks = new_order
+        for i in range(len(self.tracks)):
+            self._refresh_row(i)
+        self.tree.selection_set([str(i) for i, t in enumerate(self.tracks) if t in chosen])
+        self._on_select()
+
+    def _float_changed(self):
+        """Files with pending changes go to the top; otherwise the order is kept."""
+        if self._busy:              # a running save refers to rows by position
+            return
+        self._reorder(sorted(self.tracks, key=lambda t: not self._has_changes(t)))
+        if self.tree.selection():
+            self.tree.see(self.tree.selection()[0])
+
+    # ---- mouse: play, drag to reorder, hover tip -----------------------------------------
+    def _cell_at(self, event):
+        """-> (row id, is it the play column), or (None, False) outside the rows."""
+        row = self.tree.identify_row(event.y)
+        if not row or self.tree.identify_region(event.x, event.y) not in ("cell", "tree"):
+            return None, False
+        return row, self.tree.identify_column(event.x) == "#1"
+
+    def _play(self, i: int):
+        path = self.tracks[i].path
+        try:
+            if not path.is_file():
+                raise OSError("file not found")
+            if os.name == "nt":
+                os.startfile(str(path))
+                return
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            proc = subprocess.Popen([opener, str(path)], stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            self._log(self.t("log_play_err", name=path.name, err=e), "err")
+            return
+
+        def wait():
+            code = proc.wait()
+            if code > 0:
+                self._q.put(("play_fail", path.name, f"{opener} exit code {code}"))
+
+        threading.Thread(target=wait, daemon=True).start()
+
+    def _on_tree_press(self, event):
+        self._hide_tip(forget=False)
+        self._drag = None
+        row, on_play = self._cell_at(event)
+        if row is None:
+            return None                     # headings: keep column resizing
+        if on_play:
+            self._play(int(row))
+            return "break"                  # playing does not change the selection
+        self._drag = {"row": row, "y": event.y, "moved": False, "keep": False}
+        sel = self.tree.selection()
+        if row in sel and len(sel) > 1 and not event.state & 0x0005:    # no Shift / Ctrl
+            self._drag["keep"] = True       # so that several rows can be dragged together
+            self.tree.focus_set()
+            return "break"
+        return None
+
+    def _on_tree_drag(self, event):
+        drag = self._drag
+        if drag is None:
+            return None
+        if self._busy or (not drag["moved"] and abs(event.y - drag["y"]) < 6):
+            return "break"
+        drag["moved"] = True
+        self.tree.configure(cursor="sb_v_double_arrow")
+        if event.y < 28:
+            self.tree.yview_scroll(-1, "units")
+        elif event.y > self.tree.winfo_height() - 12:
+            self.tree.yview_scroll(1, "units")
+        target = self.tree.identify_row(event.y)
+        sel = sorted(self._selected())
+        if not target or not sel or int(target) in sel:
+            return "break"
+        t = int(target)
+        moving = [self.tracks[i] for i in sel]
+        rest = [tr for i, tr in enumerate(self.tracks) if i not in sel]
+        at = rest.index(self.tracks[t]) + (1 if t > sel[0] else 0)
+        self._custom_order = True
+        self._reorder(rest[:at] + moving + rest[at:])
+        return "break"
+
+    def _on_tree_release(self, _event):
+        drag, self._drag = self._drag, None
+        self.tree.configure(cursor="")
+        if drag and drag["keep"] and not drag["moved"]:     # plain click inside a selection
+            self.tree.selection_set(drag["row"])
+            self.tree.focus(drag["row"])
+
+    def _on_tree_double(self, event):
+        row, on_play = self._cell_at(event)
+        if row is None:
+            return None
+        self._hide_tip(forget=False)
+        if not on_play:                     # the play column already acted on the first click
+            self._play(int(row))
+        return "break"
+
+    def _on_tree_hover(self, event):
+        row, on_play = self._cell_at(event)
+        if row is None:
+            self.tree.configure(cursor="")
+            self._hide_tip()
+            return
+        self.tree.configure(cursor="hand2" if on_play else "")
+        if (row, on_play) != self._tip_cell:
+            self._hide_tip()
+            self._tip_cell = (row, on_play)
+            self._tip_after = self.root.after(500, self._show_tip,
+                                              "tip_click" if on_play else "tip_double")
+
+    def _show_tip(self, key):
+        self._tip_after = None
+        x, y = self.root.winfo_pointerxy()
+        self._tip = tip = tk.Toplevel(self.root)
+        tip.wm_overrideredirect(True)
+        tk.Label(tip, text=self.t(key), bg=SURFACE, fg=TEXT, font=UI_FONT(9), padx=8, pady=3,
+                 highlightthickness=1, highlightbackground=ACCENT).pack()
+        tip.wm_geometry(f"+{x + 14}+{y + 18}")
+
+    def _hide_tip(self, forget=True):
+        if self._tip_after:
+            self.root.after_cancel(self._tip_after)
+        if self._tip:
+            self._tip.destroy()
+        self._tip = self._tip_after = None
+        if forget:
+            self._tip_cell = None
 
     # ---- editor ------------------------------------------------------------------------
     def _on_select(self, *_):
@@ -2141,6 +2306,7 @@ class App:
                     tr.error = ""
             self._refresh_row(i)
         self._on_select()
+        self._float_changed()
 
     def _album_from_folder(self):
         sel = self._selected()
@@ -2161,6 +2327,7 @@ class App:
             tr.edited, tr.saved, tr.error = True, False, ""
             self._refresh_row(i)
         self._on_select()
+        self._float_changed()
 
     def _reguess_selected(self):
         if not self.tracks:
@@ -2179,6 +2346,7 @@ class App:
             tr.edited, tr.saved, tr.error = False, False, ""
             self._refresh_row(i)
         self._on_select()
+        self._float_changed()
 
     def _revert_selected(self):
         if not self.tracks:
@@ -2189,6 +2357,7 @@ class App:
             self._init_fields(tr, guess_from_filename(tr.path.stem, order, strip, self.clean_var.get()))
             self._refresh_row(i)
         self._on_select()
+        self._float_changed()
 
     # ---- saving ------------------------------------------------------------------------
     def _save(self, only_selected: bool):
@@ -2279,6 +2448,9 @@ class App:
                     self._busy = False
                     self._log(self.t("log_done", ok=msg[1], fail=msg[2]), "ok" if not msg[2] else "err")
                     self._on_select()
+                    self._float_changed()
+                elif kind == "play_fail":
+                    self._log(self.t("log_play_err", name=msg[1], err=msg[2]), "err")
         except queue.Empty:
             pass
         self.root.after(60, self._poll)

@@ -35,5 +35,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['C:/Users/Casa/AppData/Local/Temp/mtz_icon_27225/music_tagger_z.ico'],
+    icon=['C:/Users/Casa/AppData/Local/Temp/mtz_icon_10413/music_tagger_z.ico'],
 )
