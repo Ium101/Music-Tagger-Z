@@ -41,6 +41,7 @@ import shutil
 import base64
 import hashlib
 import zlib
+import struct
 import queue
 import threading
 import subprocess
@@ -55,11 +56,11 @@ from pathlib import Path
 try:
     import mutagen
     from mutagen.mp3 import MP3
-    from mutagen.id3 import ID3, ID3NoHeaderError, TIT2, TALB, TPE1, TPE2
-    from mutagen.flac import FLAC
+    from mutagen.id3 import ID3, ID3NoHeaderError, TIT2, TALB, TPE1, TPE2, APIC
+    from mutagen.flac import FLAC, Picture
     from mutagen.oggvorbis import OggVorbis
     from mutagen.oggopus import OggOpus
-    from mutagen.mp4 import MP4
+    from mutagen.mp4 import MP4, MP4Cover
     from mutagen.asf import ASF
     _MUTAGEN_OK = True
 except ImportError:
@@ -69,6 +70,7 @@ APP_VERSION = "1.0"
 SUPPORTED_EXTS = (".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".mp4", ".wma")
 BACKUP_DIR_NAME = "_tag_backups"
 FIELDS = ("title", "artists", "album", "albumartist")
+TREE_COLUMNS = ("play", "file", "title", "artists", "album", "albumartist", "cover", "status")
 PATTERN_KEYS = ("auto", "artist_title", "title_artist", "title_only")
 
 
@@ -1015,6 +1017,7 @@ def read_tags(path) -> dict:
         "title": _joined(vals[0]), "artists": _joined(vals[1]),
         "album": _joined(vals[2]), "albumartist": _joined(vals[3]),
         "length": float(getattr(audio.info, "length", 0.0) or 0.0),
+        "art": _art_count(audio, kind),
     }
 
 
@@ -1038,6 +1041,98 @@ def _art_count(audio, kind) -> int:
     except Exception:
         pass
     return 0
+
+
+MAX_COVER_BYTES = 20 * 1024 * 1024
+
+
+def _probe_image(data: bytes):
+    """-> (mime, width, height, bits per pixel) for a JPEG or PNG. Anything else (or a
+    damaged header) raises ValueError('img_err_type') - the text key shown to the user."""
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+            w, h = struct.unpack(">II", data[16:24])
+            bits, ctype = data[24], data[25]
+            chans = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype, 3)
+            if w and h:
+                return "image/png", w, h, bits * chans
+        elif data[:3] == b"\xff\xd8\xff":
+            i, n = 2, len(data)
+            while i + 4 <= n:
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker == 0xFF:                              # fill byte
+                    i += 1
+                    continue
+                if marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:   # no length field
+                    i += 2
+                    continue
+                if marker in (0xD9, 0xDA):                      # end / scan data before any SOF
+                    break
+                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):   # a SOFn header
+                    prec = data[i + 4]
+                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                    comps = data[i + 9]
+                    if w and h:
+                        return "image/jpeg", w, h, prec * comps
+                    break
+                i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
+    except (struct.error, IndexError):
+        pass
+    raise ValueError("img_err_type")
+
+
+def _read_image(path) -> dict:
+    """Load a cover image file -> {'name','data','mime','w','h','depth'}.
+    ValueError carries a GUI text key; OSError is a normal read failure."""
+    path = Path(path)
+    if path.stat().st_size > MAX_COVER_BYTES:
+        raise ValueError("img_err_big")
+    data = path.read_bytes()
+    mime, w, h, depth = _probe_image(data)
+    return {"name": path.name, "path": str(path), "data": data, "mime": mime,
+            "w": w, "h": h, "depth": depth}
+
+
+def _picture_block(cv: dict):
+    pic = Picture()
+    pic.type = 3                                   # front cover
+    pic.mime = cv["mime"]
+    pic.desc = ""
+    pic.width, pic.height, pic.depth = cv.get("w", 0), cv.get("h", 0), cv.get("depth", 0)
+    pic.data = cv["data"]
+    return pic
+
+
+def _front_cover(audio, kind):
+    """The bytes of the file's front-cover picture (None if it has none)."""
+    try:
+        t = audio.tags
+        if kind == "mp3":
+            for fr in t.getall("APIC"):
+                if fr.type == 3:
+                    return bytes(fr.data)
+        elif kind == "flac":
+            for pic in audio.pictures:
+                if pic.type == 3:
+                    return bytes(pic.data)
+        elif kind == "ogg":
+            for raw in audio.get("metadata_block_picture", []):
+                try:
+                    pic = Picture(base64.b64decode(raw))
+                except Exception:
+                    continue
+                if pic.type == 3:
+                    return bytes(pic.data)
+        elif kind == "mp4":
+            covers = t.get("covr", []) if t is not None else []
+            if covers:
+                return bytes(covers[0])
+    except Exception:
+        pass
+    return None
 
 
 def _hash_range(f, start: int, end: int) -> str:
@@ -1131,8 +1226,12 @@ def _copy_file(src: Path, dst: Path) -> None:
         pass
 
 
-def _apply_plan(tmp: Path, kind: str, plan: dict, id3_new_version: int) -> None:
+def _apply_plan(tmp: Path, kind: str, plan: dict, id3_new_version: int):
+    """Write the plan into the temporary copy. Returns the number of pictures the file must
+    contain afterwards when a cover is part of the plan (else None) - checked by _verify_copy."""
     p = str(tmp)
+    expected = None
+    cv = plan.get("cover")
     if kind == "mp3":
         try:
             tags = ID3(p)
@@ -1148,6 +1247,18 @@ def _apply_plan(tmp: Path, kind: str, plan: dict, id3_new_version: int) -> None:
             tags.setall("TALB", [TALB(encoding=enc, text=[plan["album"]])])
         if "albumartist" in plan:
             tags.setall("TPE2", [TPE2(encoding=enc, text=[plan["albumartist"]])])
+        if cv:                                   # replaces the FRONT cover, keeps other pictures
+            kept = [f for f in tags.getall("APIC") if f.type != 3]
+            used = {f.desc for f in kept}
+            desc, k = "Cover", 1
+            while desc in used:
+                k += 1
+                desc = f"Cover {k}"
+            tags.delall("APIC")
+            for f in kept:
+                tags.add(f)
+            tags.add(APIC(encoding=enc, mime=cv["mime"], type=3, desc=desc, data=cv["data"]))
+            expected = len(kept) + 1
         tags.save(p, v2_version=ver, v23_sep="/")
     elif kind in ("flac", "ogg"):
         audio = mutagen.File(p)
@@ -1161,6 +1272,25 @@ def _apply_plan(tmp: Path, kind: str, plan: dict, id3_new_version: int) -> None:
             audio["album"] = [plan["album"]]
         if "albumartist" in plan:
             audio["albumartist"] = [plan["albumartist"]]
+        if cv and kind == "flac":
+            kept = [pic for pic in audio.pictures if pic.type != 3]
+            audio.clear_pictures()
+            audio.add_picture(_picture_block(cv))
+            for pic in kept:
+                audio.add_picture(pic)
+            expected = len(kept) + 1
+        elif cv:                                 # ogg / opus: picture block inside a comment
+            kept = []
+            for raw in audio.get("metadata_block_picture", []):
+                try:
+                    front = Picture(base64.b64decode(raw)).type == 3
+                except Exception:
+                    front = False
+                if not front:
+                    kept.append(raw)
+            new = base64.b64encode(_picture_block(cv).write()).decode("ascii")
+            audio["metadata_block_picture"] = [new] + kept
+            expected = len(kept) + 1
         audio.save()
     elif kind == "mp4":
         audio = MP4(p)
@@ -1174,8 +1304,14 @@ def _apply_plan(tmp: Path, kind: str, plan: dict, id3_new_version: int) -> None:
             audio["\xa9alb"] = [plan["album"]]
         if "albumartist" in plan:
             audio["aART"] = [plan["albumartist"]]
+        if cv:                                   # MP4 has no picture types: the cover is replaced
+            fmt = MP4Cover.FORMAT_PNG if cv["mime"] == "image/png" else MP4Cover.FORMAT_JPEG
+            audio["covr"] = [MP4Cover(cv["data"], imageformat=fmt)]
+            expected = 1
         audio.save()
     elif kind == "asf":
+        if cv:
+            raise TagWriteError("cover art is not supported for WMA files")
         audio = ASF(p)
         if "title" in plan:
             audio["Title"] = [plan["title"]]
@@ -1188,6 +1324,7 @@ def _apply_plan(tmp: Path, kind: str, plan: dict, id3_new_version: int) -> None:
         audio.save()
     else:
         raise TagWriteError("unsupported format")
+    return expected
 
 
 def _verify_copy(tmp: Path, kind: str, plan: dict, pre: dict) -> None:
@@ -1204,6 +1341,8 @@ def _verify_copy(tmp: Path, kind: str, plan: dict, pre: dict) -> None:
             raise TagWriteError(f"{attr} changed after writing")
     if _art_count(audio, kind) != pre["art"]:
         raise TagWriteError("cover art count changed after writing")
+    if plan.get("cover") and _front_cover(audio, kind) != plan["cover"]["data"]:
+        raise TagWriteError("cover art did not read back correctly")
     if pre["hash"] is not None and _audio_hash(tmp, kind) != pre["hash"]:
         raise TagWriteError("audio data would have changed - aborted")
     rb = read_tags(tmp)
@@ -1228,7 +1367,7 @@ def safe_write_tags(path: Path, plan: dict, backup: bool, id3_new_version: int, 
         raise TagWriteError("file is read-only")
     size = path.stat().st_size
     try:
-        if shutil.disk_usage(path.parent).free < size + 2 * 1024 * 1024:
+        if shutil.disk_usage(path.parent).free < size + 2 * 1024 * 1024 + (len(plan["cover"]["data"]) if plan.get("cover") else 0):
             raise TagWriteError("not enough free disk space")
     except OSError:
         pass
@@ -1249,7 +1388,9 @@ def safe_write_tags(path: Path, plan: dict, backup: bool, id3_new_version: int, 
         del audio
 
         _copy_file(path, tmp)
-        _apply_plan(tmp, kind, plan, id3_new_version)
+        expected_art = _apply_plan(tmp, kind, plan, id3_new_version)
+        if expected_art is not None:
+            pre["art"] = expected_art              # a new cover changes the picture count on purpose
         _verify_copy(tmp, kind, plan, pre)
 
         backup_path = ""
@@ -1418,7 +1559,7 @@ _STRINGS = {
         "opt_clean": "Strip junk like (Official Video) from guessed titles",
         "opt_aa": "If album artist is empty, use the first artist",
         "id3_new": "Tag version for MP3s without tags:", "id3_v23": "ID3v2.3 (most compatible)", "id3_v24": "ID3v2.4",
-        "sec_album": "Album info for many files",
+        "sec_album": "Album info and cover image for many files",
         "album": "Album", "album_artist": "Album artist",
         "apply_all": "Apply to all", "apply_sel": "Apply to selected",
         "album_from_folder": "Album from folder name",
@@ -1430,7 +1571,7 @@ _STRINGS = {
         "hint_none": "Select a file in the list to edit it.",
         "hint_multi": "{n} files selected - use the buttons below or the album fields above.",
         "legend": ("Gold text = guessed from the filename: check it!   Empty fields are never written.\n"
-                   "Double-click: play   |   Right-click: show in folder   |   Drag: reorder   |   Click a heading: sort A-Z / Z-A"),
+                   "Double-click: play   |   Right-click: show in folder   |   Drag a row: reorder   |   Heading: click = sort A-Z / Z-A, drag = move column"),
         "st_tags": "No changes", "st_guess": "Guessed", "st_edit": "Edited",
         "st_saved": "Saved", "st_error": "Error",
         "save_all": "Save all changes", "save_sel": "Save selected",
@@ -1446,6 +1587,18 @@ _STRINGS = {
         "log_loading": "Reading tags from {n} file(s)...",
         "log_loaded": "Loaded {n} file(s).",
         "cancel_load": "Cancel loading",
+        "col_cover": "Cover", "cover_new": "New", "cover_yes": "Yes", "cover_no": "No",
+        "cover_image": "Cover image", "cover_none": "No image chosen",
+        "cover_choose": "Choose image...", "pick_image": "Choose the cover image",
+        "cover_reset": "Reset image", "cover_apply": "Apply to all selected",
+        "nosel_title": "Nothing selected",
+        "cover_need_sel": "Select one or more files in the list first, then apply the cover.",
+        "img_err_title": "Image not usable",
+        "img_err_type": "Only JPEG and PNG images are supported.",
+        "img_err_big": "The image is larger than 20 MB.",
+        "img_err_read": "Could not read the image: {err}",
+        "log_cover_applied": "Cover \"{name}\" set on {n} file(s) - click Save to write it.",
+        "log_cover_skipped": "Cover not applied to {name}: WMA files do not support it.",
         "log_cancelling": "Cancelling... (finishing the file being read)",
         "log_load_cancelled": "Loading cancelled - nothing was added to the list.",
         "log_load_error": "Loading stopped by an error: {err}",
@@ -1479,7 +1632,7 @@ _STRINGS = {
         "opt_clean": "Remover lixo como (Official Video) dos títulos sugeridos",
         "opt_aa": "Se o artista do álbum estiver vazio, usar o primeiro artista",
         "id3_new": "Versão da tag para MP3 sem tags:", "id3_v23": "ID3v2.3 (mais compatível)", "id3_v24": "ID3v2.4",
-        "sec_album": "Informações do álbum para vários arquivos",
+        "sec_album": "Informações do álbum e imagem de capa para vários arquivos",
         "album": "Álbum", "album_artist": "Artista do álbum",
         "apply_all": "Aplicar a todos", "apply_sel": "Aplicar aos selecionados",
         "album_from_folder": "Álbum = nome da pasta",
@@ -1491,7 +1644,7 @@ _STRINGS = {
         "hint_none": "Selecione um arquivo na lista para editá-lo.",
         "hint_multi": "{n} arquivos selecionados - use os botões abaixo ou os campos de álbum acima.",
         "legend": ("Texto dourado = adivinhado pelo nome do arquivo: confira!   Campos vazios nunca são gravados.\n"
-                   "Clique duplo: tocar   |   Botão direito: mostrar na pasta   |   Arrastar: reordenar   |   Clique no título da coluna: ordenar A-Z / Z-A"),
+                   "Clique duplo: tocar   |   Botão direito: mostrar na pasta   |   Arrastar linha: reordenar   |   Título: clique = ordenar A-Z / Z-A, arrastar = mover coluna"),
         "st_tags": "Sem alterações", "st_guess": "Adivinhado", "st_edit": "Editado",
         "st_saved": "Salvo", "st_error": "Erro",
         "save_all": "Salvar todas as alterações", "save_sel": "Salvar selecionados",
@@ -1507,6 +1660,18 @@ _STRINGS = {
         "log_loading": "Lendo tags de {n} arquivo(s)...",
         "log_loaded": "{n} arquivo(s) carregado(s).",
         "cancel_load": "Cancelar carregamento",
+        "col_cover": "Capa", "cover_new": "Nova", "cover_yes": "Sim", "cover_no": "Não",
+        "cover_image": "Imagem de capa", "cover_none": "Nenhuma imagem escolhida",
+        "cover_choose": "Escolher imagem...", "pick_image": "Escolha a imagem de capa",
+        "cover_reset": "Redefinir imagem", "cover_apply": "Aplicar a todos os selecionados",
+        "nosel_title": "Nada selecionado",
+        "cover_need_sel": "Selecione um ou mais arquivos na lista primeiro e depois aplique a capa.",
+        "img_err_title": "Imagem inválida",
+        "img_err_type": "Só imagens JPEG e PNG são aceitas.",
+        "img_err_big": "A imagem tem mais de 20 MB.",
+        "img_err_read": "Não foi possível ler a imagem: {err}",
+        "log_cover_applied": "Capa \"{name}\" definida em {n} arquivo(s) - clique em Salvar para gravar.",
+        "log_cover_skipped": "Capa não aplicada a {name}: arquivos WMA não suportam capa.",
         "log_cancelling": "Cancelando... (terminando o arquivo que está sendo lido)",
         "log_load_cancelled": "Carregamento cancelado - nada foi adicionado à lista.",
         "log_load_error": "O carregamento parou por causa de um erro: {err}",
@@ -1589,13 +1754,34 @@ def _native_files_dialog(title: str, initialdir: str = ""):
     return list(files) or None
 
 
+def _native_image_dialog(title: str, initialdir: str = ""):
+    """Pick ONE cover image (JPEG / PNG) -> path or None."""
+    start = initialdir if initialdir and os.path.isdir(initialdir) else str(Path.home())
+    pats = "*.jpg *.jpeg *.png *.JPG *.JPEG *.PNG"
+    if os.name != "nt":
+        for tool, cmd in (
+            ("kdialog", ["kdialog", "--getopenfilename", start, f"{pats}|Images", "--title", title]),
+            ("zenity", ["zenity", "--file-selection", "--title", title,
+                        "--filename", start.rstrip("/") + "/", f"--file-filter=Images | {pats}"]),
+        ):
+            if shutil.which(tool):
+                out, cancelled = _run_dialog(cmd)
+                if out and os.path.isfile(out.strip()):
+                    return out.strip()
+                if cancelled:
+                    return None
+    f = filedialog.askopenfilename(title=title, initialdir=start,
+                                   filetypes=[("Images", pats), ("All files", "*.*")])
+    return f or None
+
+
 # =============================================================================
 #  GUI
 # =============================================================================
 
 class Track:
     __slots__ = ("path", "display", "kind", "length", "original", "fields",
-                 "guessed", "edited", "saved", "error")
+                 "guessed", "edited", "saved", "error", "art", "cover")
 
     def __init__(self, path: Path, display: str, info: dict):
         self.path = path
@@ -1608,6 +1794,8 @@ class Track:
         self.edited = False
         self.saved = False
         self.error = ""
+        self.art = int(info.get("art", 0) or 0)     # pictures already inside the file
+        self.cover = None                            # pending new cover (dict) - not written yet
 
 
 class App:
@@ -1640,6 +1828,16 @@ class App:
         self.id3_var = tk.StringVar(value="4" if saved in ("ID3v2.4", "4") else "3")
         self.bulk_album = tk.StringVar()
         self.bulk_aa = tk.StringVar()
+        self.cover_var = tk.StringVar()
+        self._cover = None             # the chosen cover image (dict from _read_image)
+        self._cover_dir = ""
+        saved_cover = cfg.get("cover_image", "")
+        if saved_cover:
+            try:
+                self._cover = _read_image(saved_cover)
+                self._cover_dir = str(Path(saved_cover).parent)
+            except (ValueError, OSError):
+                pass                   # moved or deleted since last time: start without one
         self.lang_var = tk.StringVar(value=self.lang)
         self.theme_var = tk.StringVar(value=THEME)
         self.ed_vars = {f: tk.StringVar() for f in ("title", "artists", "album", "albumartist")}
@@ -1656,6 +1854,11 @@ class App:
         self._q = queue.Queue()
         self._custom_order = False     # True once rows were dragged by hand / sorted by a heading
         self._sort = None              # (column, descending) while a heading sort is active
+        self._hdr = None               # heading being clicked / dragged sideways
+        self._col_order = list(TREE_COLUMNS)
+        saved = [c for c in str(cfg.get("column_order", "")).split(",") if c]
+        if saved and saved[0] == "play" and sorted(saved) == sorted(TREE_COLUMNS):
+            self._col_order = saved
         self._drag = None
         self._tip = self._tip_after = self._tip_cell = None
 
@@ -1791,16 +1994,24 @@ class App:
         self._button(sec, "apply_all", lambda: self._apply_bulk(False)).grid(row=1, column=4, padx=(12, 2), pady=(0, 8))
         self._button(sec, "apply_sel", lambda: self._apply_bulk(True)).grid(row=1, column=5, padx=2, pady=(0, 8))
         self._button(sec, "album_from_folder", self._album_from_folder).grid(row=1, column=6, padx=(2, 10), pady=(0, 8))
+        self._label(sec, "cover_image", bg=SURFACE).grid(row=2, column=0, sticky="w", padx=(10, 4), pady=(0, 8))
+        self.cover_entry = self._entry(sec, self.cover_var, 28)
+        self.cover_entry.configure(state="readonly", readonlybackground=SURFACE)
+        self.cover_entry.grid(row=2, column=1, columnspan=3, sticky="ew", pady=(0, 8), ipady=2)
+        self._button(sec, "cover_choose", self._choose_cover).grid(row=2, column=4, padx=(12, 2), pady=(0, 8))
+        self._button(sec, "cover_reset", self._reset_cover).grid(row=2, column=5, padx=2, pady=(0, 8))
+        self._button(sec, "cover_apply", self._apply_cover).grid(row=2, column=6, padx=(2, 10), pady=(0, 8))
         sec.columnconfigure(1, weight=1)
         sec.columnconfigure(3, weight=1)
 
         # -- file list
         mid = tk.Frame(root, bg=BG)
-        cols = ("play", "file", "title", "artists", "album", "albumartist", "status")
+        cols = TREE_COLUMNS
         self.tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="extended", height=6)
-        for c, w in zip(cols, (40, 230, 220, 200, 170, 150, 100)):
+        for c, w in zip(cols, (40, 230, 220, 200, 170, 150, 70, 100)):
             self.tree.column(c, width=w, anchor="w", stretch=True)
         self.tree.column("play", minwidth=40, anchor="center", stretch=False)
+        self.tree.configure(displaycolumns=self._col_order)         # user-chosen column order
         sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -1907,6 +2118,7 @@ class App:
             except tk.TclError:
                 pass
         self._update_headings()
+        self._refresh_cover_label()
         self.cb_pattern.configure(values=[self.t("pat_" + k) for k in PATTERN_KEYS])
         self.cb_pattern.current(PATTERN_KEYS.index(self.pattern_key))
         self.cb_id3.configure(values=[self.t("id3_v23"), self.t("id3_v24")])
@@ -1961,7 +2173,7 @@ class App:
         # only YOUR edits count - filename guesses are simply regenerated on any rescan
         dirty = sum(1 for i in drop
                     if self.tracks[i].edited
-                    and build_plan(self.tracks[i].fields, self.tracks[i].original, self.aa_var.get()))
+                    and self._plan(self.tracks[i]))
         if dirty and not messagebox.askyesno(self.t("drop_sub_title"),
                                              self.t("drop_sub_body", n=dirty), parent=self.root):
             self.recursive_var.set(True)                             # keep subfolders ON
@@ -1985,6 +2197,8 @@ class App:
             "backup": self.backup_var.get(), "clean_junk": self.clean_var.get(),
             "use_first_artist_if_album_artist_empty": self.aa_var.get(),
             "new_mp3_tag_version": f"ID3v2.{self.id3_var.get()}",
+            "column_order": ",".join(self._col_order),
+            "cover_image": self._cover["path"] if self._cover else "",
         })
 
     def _on_close(self):
@@ -2092,6 +2306,7 @@ class App:
         tr.guessed = set()
         tr.edited = tr.saved = False
         tr.error = ""
+        tr.cover = None                 # Revert also drops a pending cover
         for f in FIELDS:
             if not tr.fields[f] and guess.get(f):
                 tr.fields[f] = guess[f]
@@ -2124,6 +2339,13 @@ class App:
         self._log(self.t("log_loaded", n=len(batch)), "info")
 
     # ---- tree --------------------------------------------------------------------------
+    def _plan(self, tr: Track) -> dict:
+        """What would be written to this file: changed text fields + a pending cover."""
+        plan = build_plan(tr.fields, tr.original, self.aa_var.get())
+        if tr.cover is not None:
+            plan["cover"] = tr.cover
+        return plan
+
     def _status_key(self, tr: Track, plan: dict) -> str:
         if tr.error:
             return "st_error"
@@ -2134,15 +2356,16 @@ class App:
         return "st_saved" if tr.saved else "st_tags"
 
     def _row_values(self, tr: Track):
-        plan = build_plan(tr.fields, tr.original, self.aa_var.get())
+        plan = self._plan(tr)
         aa = tr.fields["albumartist"]
         if not aa and "albumartist" in plan:
             aa = plan["albumartist"] + "  (auto)"
         key = self._status_key(tr, plan)
         tag = {"st_error": "error", "st_edit": "edit", "st_guess": "guess",
                "st_saved": "saved"}.get(key, "plain")
+        cover = self.t("cover_new") if tr.cover is not None else self.t("cover_yes" if tr.art else "cover_no")
         return ("\u25b6", tr.display, tr.fields["title"], tr.fields["artists"], tr.fields["album"],
-                aa, self.t(key)), tag
+                aa, cover, self.t(key)), tag
 
     def _refresh_row(self, i: int):
         if 0 <= i < len(self.tracks) and self.tree.exists(str(i)):
@@ -2191,7 +2414,7 @@ class App:
 
     # ---- order ---------------------------------------------------------------------------
     def _has_changes(self, tr: Track) -> bool:
-        return bool(build_plan(tr.fields, tr.original, self.aa_var.get()))
+        return bool(self._plan(tr))
 
     def _reorder(self, new_order):
         """Show the same files in a new order; the selection follows the files."""
@@ -2213,19 +2436,25 @@ class App:
             arrow = ""
             if self._sort and self._sort[0] == c:
                 arrow = "  \u25bc" if self._sort[1] else "  \u25b2"
-            self.tree.heading(c, text=self.t("col_" + c) + arrow,
-                              command=lambda col=c: self._sort_by(col))
+            self.tree.heading(c, text=self.t("col_" + c) + arrow)
 
     def _sorted_tracks(self, col, descending):
         """self.tracks sorted by what the column SHOWS (numbers in names sort naturally:
-        2 before 10). Empty cells always stay at the bottom, whichever direction."""
+        2 before 10). Files with pending changes come first (sorted among themselves), then
+        the rest; empty cells always stay at the bottom of their group, in either direction."""
         idx = list(self.tree["columns"]).index(col)
-        filled, empty = [], []
-        for tr in self.tracks:
-            val = str(self._row_values(tr)[0][idx]).strip()
-            (filled if val else empty).append((val, tr))
-        filled.sort(key=lambda vt: _natural_key(vt[0]), reverse=descending)
-        return [tr for _, tr in filled] + [tr for _, tr in empty]
+
+        def ordered(group):
+            filled, empty = [], []
+            for tr in group:
+                val = str(self._row_values(tr)[0][idx]).strip()
+                (filled if val else empty).append((val, tr))
+            filled.sort(key=lambda vt: _natural_key(vt[0]), reverse=descending)
+            return [tr for _, tr in filled] + [tr for _, tr in empty]
+
+        changed = [tr for tr in self.tracks if self._has_changes(tr)]
+        same = [tr for tr in self.tracks if not self._has_changes(tr)]
+        return ordered(changed) + ordered(same)     # files with pending changes stay on top
 
     def _sort_by(self, col):
         """Heading click: A-Z first, the next click on the same heading flips to Z-A."""
@@ -2241,9 +2470,12 @@ class App:
 
     def _float_changed(self):
         """Files with pending changes go to the top; otherwise the order is kept."""
-        if self._busy or self._sort:    # a running save refers to rows by position;
-            return                      # an active heading sort must not be shuffled by edits
-        self._reorder(sorted(self.tracks, key=lambda t: not self._has_changes(t)))
+        if self._busy:              # a running save refers to rows by position
+            return
+        if self._sort:              # heading sort stays, changed files still go on top
+            self._reorder(self._sorted_tracks(*self._sort))
+        else:
+            self._reorder(sorted(self.tracks, key=lambda t: not self._has_changes(t)))
         if self.tree.selection():
             self.tree.see(self.tree.selection()[0])
 
@@ -2337,12 +2569,58 @@ class App:
         self._show_in_folder(int(row))
         return "break"
 
+    def _col_spans(self):
+        """[(column id, left x, right x)] in the order the columns are shown."""
+        out, x = [], 0
+        for c in self._col_order:
+            w = int(self.tree.column(c, "width"))
+            out.append((c, x, x + w))
+            x += w
+        return out
+
+    def _col_at_x(self, x):
+        for c, left, right in self._col_spans():
+            if left <= x < right:
+                return c
+        return None
+
+    def _drag_heading(self, event):
+        """Move the pressed column left/right as the pointer crosses the middle of its
+        neighbour. The play column stays first."""
+        hdr = self._hdr
+        if not hdr["moved"] and abs(event.x - hdr["x"]) < 8:
+            return
+        hdr["moved"] = True
+        self.tree.configure(cursor="fleur")
+        for tgt, left, right in self._col_spans():
+            if left <= event.x < right:
+                break
+        else:
+            return
+        if tgt in ("play", hdr["col"]):
+            return
+        order = list(self._col_order)
+        i, j = order.index(hdr["col"]), order.index(tgt)
+        mid = (left + right) / 2
+        if (j > i and event.x > mid) or (j < i and event.x < mid):
+            order.insert(j, order.pop(i))
+            self._col_order = order
+            self.tree.configure(displaycolumns=order)
+
     def _on_tree_press(self, event):
         self._hide_tip(forget=False)
         self._drag = None
+        self._hdr = None
+        if self.tree.identify_region(event.x, event.y) == "heading":
+            col = self._col_at_x(event.x)
+            if col and col != "play":       # click = sort, drag sideways = move the column
+                self._hdr = {"col": col, "x": event.x, "moved": False}
+                self.tree.focus_set()
+                return "break"
+            return None
         row, on_play = self._cell_at(event)
         if row is None:
-            return None                     # headings: keep column resizing
+            return None                     # column borders: keep column resizing
         if on_play:
             self._play(int(row))
             return "break"                  # playing does not change the selection
@@ -2355,6 +2633,9 @@ class App:
         return None
 
     def _on_tree_drag(self, event):
+        if self._hdr is not None:
+            self._drag_heading(event)
+            return "break"
         drag = self._drag
         if drag is None:
             return None
@@ -2382,6 +2663,15 @@ class App:
         return "break"
 
     def _on_tree_release(self, _event):
+        hdr, self._hdr = self._hdr, None
+        if hdr is not None:
+            self.tree.configure(cursor="")
+            if hdr["moved"]:
+                self._save_cfg()            # remember the new column order
+            elif (self.tree.identify_region(_event.x, _event.y) == "heading"
+                  and self._col_at_x(_event.x) == hdr["col"]):
+                self._sort_by(hdr["col"])   # plain click on the heading
+            return "break"
         drag, self._drag = self._drag, None
         self.tree.configure(cursor="")
         if drag and drag["keep"] and not drag["moved"]:     # plain click inside a selection
@@ -2477,6 +2767,71 @@ class App:
         self._on_select()
         self._float_changed()
 
+    # ---- cover image ---------------------------------------------------------------------
+    def _refresh_cover_label(self):
+        c = self._cover
+        if c is None:
+            self.cover_var.set(self.t("cover_none"))
+        else:
+            self.cover_var.set(f"{c['name']}  -  {c['w']}x{c['h']} {c['mime'].split('/')[1].upper()}, "
+                               f"{max(1, len(c['data']) // 1024)} KB")
+
+    def _choose_cover(self):
+        """Pick the image. Nothing is changed in any file here. -> True if one was chosen."""
+        sel = self._selected()
+        start = (self._cover_dir or (str(self.tracks[sel[0]].path.parent) if sel else "")
+                 or self.folder_var.get())
+        path = _native_image_dialog(self.t("pick_image"), start)
+        if not path:
+            return False
+        try:
+            cover = _read_image(path)
+        except ValueError as e:
+            messagebox.showerror(self.t("img_err_title"), self.t(str(e)), parent=self.root)
+            return False
+        except OSError as e:
+            messagebox.showerror(self.t("img_err_title"), self.t("img_err_read", err=e), parent=self.root)
+            return False
+        self._cover = cover
+        self._cover_dir = str(Path(path).parent)
+        self._refresh_cover_label()
+        self._save_cfg()
+        return True
+
+    def _reset_cover(self):
+        """Forget the chosen image (also removes it from the .ini). Covers already applied to
+        rows stay pending - use Revert on those rows to drop them."""
+        self._cover = None
+        self._refresh_cover_label()
+        self._save_cfg()
+
+    def _apply_cover(self):
+        """Mark the chosen image as the new front cover of the SELECTED files (only those).
+        It is only written when you click Save (same checks and backups as the tags)."""
+        if self._busy:                       # a running load/save refers to rows by position
+            messagebox.showinfo(self.t("busy_title"), self.t("busy_body"), parent=self.root)
+            return
+        targets = self._selected()
+        if not targets:
+            messagebox.showinfo(self.t("nosel_title"), self.t("cover_need_sel"), parent=self.root)
+            return
+        if self._cover is None and not self._choose_cover():
+            return
+        cover, done = self._cover, 0
+        for i in targets:
+            tr = self.tracks[i]
+            if tr.kind == "asf":
+                self._log(self.t("log_cover_skipped", name=tr.path.name), "err")
+                continue
+            tr.cover = cover
+            tr.edited, tr.saved, tr.error = True, False, ""
+            self._refresh_row(i)
+            done += 1
+        if done:
+            self._log(self.t("log_cover_applied", name=cover["name"], n=done), "info")
+        self._on_select()
+        self._float_changed()
+
     def _album_from_folder(self):
         sel = self._selected()
         pool = sel or list(range(len(self.tracks)))
@@ -2499,7 +2854,7 @@ class App:
             if g["album"] and not tr.fields["album"]:
                 tr.fields["album"] = g["album"]
                 tr.guessed.add("album")
-            tr.edited, tr.saved, tr.error = False, False, ""
+            tr.edited, tr.saved, tr.error = tr.cover is not None, False, ""
             self._refresh_row(i)
         self._on_select()
         self._float_changed()
@@ -2523,7 +2878,7 @@ class App:
         jobs = []
         for i in self._targets(only_selected):
             tr = self.tracks[i]
-            plan = build_plan(tr.fields, tr.original, self.aa_var.get())
+            plan = self._plan(tr)
             if plan:
                 jobs.append((i, tr.path, plan))
         if not jobs:
@@ -2544,8 +2899,14 @@ class App:
             for n, (i, path, plan) in enumerate(jobs, 1):
                 try:
                     safe_write_tags(path, plan, backup, id3v, run_id)
+                    art = None
+                    if "cover" in plan:
+                        try:
+                            art = read_tags(path)["art"]
+                        except Exception:
+                            art = None
                     ok += 1
-                    self._q.put(("save_ok", i, plan, n))
+                    self._q.put(("save_ok", i, plan, n, art))
                 except TagWriteError as e:
                     fail += 1
                     self._q.put(("save_err", i, str(e), n))
@@ -2588,10 +2949,14 @@ class App:
                 elif kind == "load_error":
                     self._log(self.t("log_load_error", err=msg[1]), "err")
                 elif kind == "save_ok":
-                    _, i, plan, n = msg
+                    _, i, plan, n, art = msg
                     tr = self.tracks[i]
                     for f, v in plan.items():
-                        tr.original[f] = join_artists(v) if f == "artists" else v
+                        if f != "cover":
+                            tr.original[f] = join_artists(v) if f == "artists" else v
+                    if "cover" in plan:
+                        tr.cover = None
+                        tr.art = art if art is not None else max(tr.art, 1)
                     tr.guessed.clear()
                     tr.edited, tr.saved, tr.error = False, True, ""
                     self._refresh_row(i)
