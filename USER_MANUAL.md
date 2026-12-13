@@ -21,7 +21,7 @@ Version / Versão 1.0
 2. [Installation](#en-install)
 3. [The window, step by step](#en-tour)
 4. [Tagging an album: a complete walkthrough](#en-workflow)
-5. [The four fields](#en-fields)
+5. [The four fields and the cover image](#en-fields)
 6. [How filenames are guessed](#en-guessing)
 7. [Status and colors](#en-status)
 8. [Buttons and options reference](#en-reference)
@@ -47,7 +47,7 @@ Music files carry information about themselves - **tags** - that players use to 
 2. It shows you the guesses in a list. **You** check and correct them.
 3. When you say so, it **writes** the tags into the files - in a way designed so that a file can never be damaged.
 
-It edits four fields: **Title**, **Artist(s)**, **Album** and **Album artist**. Everything else in your files (cover art, lyrics, track numbers, genre, year, ReplayGain...) is left alone.
+It edits four text fields: **Title**, **Artist(s)**, **Album** and **Album artist** - and, if you ask, sets a **cover image**. Everything else in your files (lyrics, track numbers, genre, year, ReplayGain, any other pictures...) is left alone.
 
 ---
 
@@ -62,6 +62,9 @@ It edits four fields: **Title**, **Artist(s)**, **Album** and **Album artist**. 
 | Python | 3.10 or newer | 3.10 or newer, **only on the PC that builds the .exe** |
 | Tk (tkinter) | Required (`build.sh` installs it if missing) | Included with the python.org installer |
 | `mutagen` | Installed by `build.sh` | Installed by `build.bat` into a temporary environment |
+| Pillow *(optional)* | Installed by `build.sh` | Installed by `build.bat` and bundled into the `.exe` |
+
+Pillow is only used to preview cover images (in the cover box of the selected file and when you rest the mouse on a row). Without it the program works fully; PNG and GIF covers are still previewed, JPEG covers are not.
 
 ### Linux (BigLinux, Manjaro/Arch, Debian/Ubuntu, Fedora...)
 
@@ -75,7 +78,7 @@ chmod +x build.sh
 `build.sh`:
 
 - finds Python 3.10+ and checks Tk (installing it with `pacman`, `apt-get` or `dnf` if it is missing);
-- installs `mutagen` for your user with `pip install --user` (on systems that block this, it retries with `--break-system-packages`);
+- installs `mutagen` for your user with `pip install --user` (on systems that block this, it retries with `--break-system-packages`), and then Pillow the same way - Pillow is an optional extra, so if it cannot be installed the setup continues with a warning;
 - extracts the built-in icon and installs it to `~/.local/share/icons/`;
 - creates a launcher `~/.local/bin/Music_Tagger_Z`, an **application-menu entry** (`~/.local/share/applications/Music_Tagger_Z.desktop`) and a **Desktop shortcut**;
 - prints the exact location of each thing it created and refreshes the KDE menu cache;
@@ -90,7 +93,7 @@ You will find the entry in the application launcher under *Multimedia* (*Sound &
 Double-click **`build.bat`** (or run it from a terminal). It:
 
 - finds Python 3.10+ and creates a temporary virtual environment;
-- installs PyInstaller and `mutagen` into it;
+- installs PyInstaller, `mutagen` and Pillow into it;
 - builds a single file, **`Music_Tagger_Z.exe`**, in the same folder, with the icon built in;
 - creates a **Desktop** shortcut and a **Start Menu** shortcut (it asks Windows for the real folders, so a Desktop redirected to OneDrive works too) and prints where it put them;
 - refreshes the Windows Search icon cache (this briefly restarts the Start Menu process - the taskbar flickers once);
@@ -101,9 +104,11 @@ The resulting `.exe` is self-contained: copy it anywhere, no Python needed. If y
 ### Running from source (any system)
 
 ```bash
-pip install mutagen
+pip install mutagen pillow
 python music_tagger_z.py
 ```
+
+Pillow is optional (cover preview of JPEG images); `pip install mutagen` alone is enough to tag files.
 
 ---
 
@@ -117,14 +122,29 @@ From top to bottom:
 |---|---|
 | **Header** | Program name, **Theme** (Dark / Light) and **Language** (EN / PT) switches. |
 | **Music folder** | The folder to load. **Browse...** picks it, **Add files...** adds individual files, **Include subfolders** also reads subfolders, **Load folder** loads it. |
-| **Filename pattern** | Tells the program how your filenames are organised (see [section 6](#en-guessing)). Next to it: *Strip junk...* and *ID3 for files without tags*. |
+| **Filename pattern** | Tells the program how your filenames are organised (see [section 6](#en-guessing)). Next to it: *Strip junk...* and *Tag version for MP3s without tags*. |
 | **Backup / Album artist options** | *Keep a backup of each original before saving* and *If album artist is empty, use the first artist*. |
-| **Album info for many files** | Type an *Album* and/or *Album artist* and apply it to all files or only the selected ones. |
-| **File list** | One row per file: file name, title, artist(s), album, album artist and **status**. Select one or several rows. |
+| **Album info and cover image for many files** | Type an *Album* and/or *Album artist* and apply it to all files or only the selected ones. Below them, choose a *Cover image* and apply it to the selected files. |
+| **File list** | One row per file: a play button, file name, title, artist(s), album, album artist, **cover** (Yes / No / New) and **status**. Select one or several rows. See *Working with the file list* below. |
 | **List buttons** | *Remove selected from list* and *Clear list* (they never delete files from disk). |
-| **Selected file** | The editor for the highlighted row: Title, Artist(s), Album, Album artist, plus *Swap title / artist*, *Guess again from filename* and *Revert*. |
+| **Selected file** | The editor for the highlighted row: Title, Artist(s), Album, Album artist, plus *Swap title / artist*, *Guess again from filename* and *Revert*. On its right, the **cover box** always shows the cover of the selected file (see [Cover images](#en-cover)). |
 | **Save row** | *Save all changes*, *Save selected* and a progress bar. |
 | **Log** | A short history of what was loaded, saved or failed. |
+
+### Working with the file list
+
+| Do this | What happens |
+|---|---|
+| **Click the play button** (first column) | Plays the file with your system's default player. **Double-clicking** anywhere else on a row does the same. |
+| **Select a row** | The **cover box** at the right of the *Selected file* panel shows that file's cover (see [Cover images](#en-cover)). |
+| **Rest the mouse on a row** | After a moment a small window shows the file's **cover image** and its original size in pixels - no need to select the row first (see [Cover images](#en-cover)). |
+| **Right-click a row** | Opens your file manager with that file selected (Dolphin, Nautilus, Explorer, Finder...). |
+| **Drag a row** up or down | Reorders the list. Several selected rows move together. |
+| **Click a column heading** | Sorts by that column A-Z; click again for Z-A. Numbers sort naturally (2 before 10) and empty cells stay at the bottom. |
+| **Drag a heading** sideways | Moves the column (the play-button column always stays first). |
+| **Drag the border** between two headings | Changes the width of the column. |
+
+Files that have changes waiting to be saved are kept at the top of the list, whatever the sorting. The **order and widths of the columns are remembered** between sessions in the settings file ([section 10](#en-settings)). The order of the rows is not remembered - the last folder is simply scanned again at start-up.
 
 ---
 
@@ -140,7 +160,7 @@ Imagine a folder `Neon Skyline` with files like `Luna Vega - Neon Skyline.mp3`, 
 
 **Step 3 - Fix the odd ones.** Type directly in the Title or Artist(s) box of the selected row. The row updates as you type. Separate several artists with `;`, for example `Kite Runners; Mira`.
 
-**Step 4 - Album info.** Type the album (e.g. `Neon Skyline`) and, if you want, an album artist (e.g. `Various Artists`) in **Album info for many files**, then click **Apply to all**. *Album from folder name* copies the folder's name into the Album box for you.
+**Step 4 - Album info.** Type the album (e.g. `Neon Skyline`) and, if you want, an album artist (e.g. `Various Artists`) in **Album info for many files**, then click **Apply to all**. *Album from folder name* copies the folder's name into the Album box for you. If you want a cover as well, click **Choose image...**, select the rows and click **Apply to all selected** (see [Cover images](#en-cover)).
 
 **Step 5 - Save.** Click **Save all changes**. A window explains what is about to happen and asks for confirmation. After you accept, each file is written safely; rows turn green and say **Saved**, and the log lists every file.
 
@@ -150,7 +170,7 @@ Imagine a folder `Neon Skyline` with files like `Luna Vega - Neon Skyline.mp3`, 
 
 <a id="en-fields"></a>
 
-## 5. The four fields
+## 5. The four fields and the cover image
 
 | Field | Notes |
 |---|---|
@@ -172,7 +192,43 @@ Rules that apply to every field:
 | ID3v2.4 (MP3), FLAC, Ogg, Opus, M4A, WMA | Two separate values: *A* and *B* |
 | ID3v2.3 (MP3) | One text: `A/B` (the v2.3 convention - the format cannot hold separate values) |
 
-An MP3 that already has an ID3 tag keeps its version (v2.3 stays v2.3, v2.4 stays v2.4; an old v2.2 tag is upgraded to v2.3). For MP3s **without** tags, the option *ID3 for files without tags* chooses v2.3 (most compatible, default) or v2.4.
+An MP3 that already has an ID3 tag keeps its version (v2.3 stays v2.3, v2.4 stays v2.4; an old v2.2 tag is upgraded to v2.3). For MP3s **without** tags, the option *Tag version for MP3s without tags* chooses v2.3 (most compatible, default) or v2.4.
+
+<a id="en-cover"></a>
+
+### Cover images
+
+Besides the text fields, the program can set the **front cover** of your files. The controls are in the *Album info and cover image for many files* panel:
+
+1. Click **Choose image...** and pick a JPEG or PNG file (up to 20 MB). Its name appears in the *Cover image* line. (**Reset image** forgets the choice.)
+2. Select the files in the list and click **Apply to all selected**. If you have not chosen an image yet, you are asked for one first.
+3. The rows now show **New** in the **Cover** column and count as *Edited*. Nothing has been written yet.
+4. Click **Save all changes** (or **Save selected**). The cover goes through the same safe procedure as the tags ([section 9](#en-saving)), with the same backups.
+
+Good to know:
+
+- Only the **front cover** is replaced; any other pictures in the file are kept. (M4A / MP4 files have no picture types, so their cover is simply replaced.)
+- **WMA files cannot receive a cover.** They are skipped and the log says so.
+- **Revert** drops the cover that a row is waiting to receive. **Reset image** does not: rows that already received the image keep it until you save or revert them.
+- The **Cover** column shows **Yes** when the file already contains a picture, **No** when it has none and **New** while a cover is waiting to be saved.
+- The chosen image is remembered in the settings file, so it is still selected next time you start the program.
+
+#### Cover box for the selected file
+
+At the right of the **Selected file** panel there is a square box titled *Cover of the selected file*. Click a row and the box shows that file's cover, with its original size in pixels underneath.
+
+- If a new cover is waiting to be saved, the box shows **that** image and adds *New* next to the size. After you save, it shows the cover that is now inside the file.
+- With several rows selected it says how many are selected, with nothing selected it asks you to select a file, and a file without a picture shows *This file has no cover image*.
+- Like the hover preview below, it only **reads** the file and is not refreshed from the file while a save is running.
+
+#### Cover preview when you hover a row
+
+The hover preview works on **any** row, selected or not, and independently of the cover box above. Rest the mouse on a row (anywhere except the play button) for about a third of a second and a small window shows the file's cover image, with its original size in pixels underneath. The picture is scaled down to fit (about 260 pixels on the long side, more on high-resolution screens); small pictures are not enlarged.
+
+- If a new cover is waiting to be saved, the preview shows **that** image.
+- A file without a picture shows *This file has no cover image*. If the file has pictures but none is marked as the front cover, the first one is shown.
+- The preview only **reads** the file - it never changes it - and it is skipped while a save is running.
+- JPEG covers (the most common kind) need the optional **Pillow** library, which the build scripts install. Without it PNG and GIF covers are still shown, and for the others the window says *Install Pillow to preview this cover: pip install pillow*. A damaged picture shows *The cover image could not be shown*.
 
 ---
 
@@ -235,6 +291,8 @@ The program reads the filename (without the extension) and applies these steps:
 
 In the **Selected file** panel, an individual box with gold text is a guessed value; it turns normal as soon as you edit it.
 
+A new cover waiting to be saved counts as a change too: such a row shows **Edited** (and **New** in the Cover column).
+
 When *If album artist is empty, use the first artist* is ticked, the Album artist column shows the value that will be written followed by `(auto)`.
 
 ---
@@ -267,9 +325,9 @@ When *If album artist is empty, use the first artist* is ticked, the Album artis
 |---|---|
 | **Keep a backup of each original before saving** | Copies each original to `_tag_backups/<date_time>/` inside its own folder before replacing it. On by default. |
 | **If album artist is empty, use the first artist** | For files with no album artist (in the file or in the list), writes the first artist as album artist. Off by default. |
-| **ID3 for files without tags** | ID3 version for MP3s that have no tag yet: v2.3 (most compatible) or v2.4. Files that already have a tag keep their version. |
+| **Tag version for MP3s without tags** | ID3 version for MP3s that have no tag yet: v2.3 (most compatible) or v2.4. Files that already have a tag keep their version. |
 
-### Album info for many files
+### Album info and cover image for many files
 
 | Control | What it does |
 |---|---|
@@ -277,6 +335,10 @@ When *If album artist is empty, use the first artist* is ticked, the Album artis
 | **Apply to all** | Applies them to every file in the list. |
 | **Apply to selected** | Applies them only to the selected rows. |
 | **Album from folder name** | Puts the folder's name in the Album box (it is applied only when you press an *Apply* button). |
+| **Cover image** | Shows the name of the chosen image (or *No image chosen*). |
+| **Choose image...** | Picks a JPEG or PNG image (up to 20 MB). Nothing is changed in any file yet. |
+| **Reset image** | Forgets the chosen image. Rows that already received it keep it waiting. |
+| **Apply to all selected** | Marks the image as the new front cover of the **selected** rows only (WMA files are skipped). It is written when you save. See [Cover images](#en-cover). |
 
 ### Selected file
 
@@ -285,7 +347,8 @@ When *If album artist is empty, use the first artist* is ticked, the Album artis
 | **Title**, **Artist(s)**, **Album**, **Album artist** | Edit the highlighted file. Changes show in the list immediately. With several rows selected the boxes are disabled - use the buttons below or the album panel. |
 | **Swap title / artist** | Exchanges the two values on all selected rows. Rows without an artist are skipped (and reported in the log). |
 | **Guess again from filename** | Re-reads the filename for the selected rows and replaces Title/Artist(s) with the new guess (it also fills an empty Album if the name has a Disc/Track pattern). |
-| **Revert** | Returns the selected rows to what is in the file, plus fresh guesses for the empty fields. |
+| **Revert** | Returns the selected rows to what is in the file, plus fresh guesses for the empty fields. It also drops a cover that was waiting to be saved. |
+| **Cover box** | To the right of the boxes: the cover of the selected file and its size in pixels. Hovering any row with the mouse still shows the larger preview without selecting it. |
 
 ### Saving
 
@@ -318,6 +381,8 @@ If **any** step fails, steps after it are not performed, the temporary file is d
 
 **Ogg, Opus and WMA** do not have a byte-level audio fingerprint; they are verified through duration, sample rate, channels and tag read-back.
 
+**When a cover is part of the save**, the number of pictures is expected to change, and the front cover read back from the copy must be byte-for-byte the image you chose; otherwise the file is not replaced.
+
 **While saving** the window cannot be closed, so a save is never interrupted halfway by the program itself.
 
 ### Backups and how to restore
@@ -344,8 +409,13 @@ The program remembers your choices in an `.ini` file **next to the program** (so
 | `recursive` | `True` / `False` | *Include subfolders*. |
 | `backup` | `True` / `False` | *Keep a backup...* |
 | `clean_junk` | `True` / `False` | *Strip junk...* |
-| `aa_fallback` | `True` / `False` | *If album artist is empty...* |
-| `id3_new` | `3`, `4` | ID3 version for files without tags. |
+| `use_first_artist_if_album_artist_empty` | `True` / `False` | *If album artist is empty...* (older versions called it `aa_fallback`; that name is still understood). |
+| `new_mp3_tag_version` | `ID3v2.3`, `ID3v2.4` | Tag version for MP3s without tags (older versions used `id3_new` = `3` / `4`; still understood). |
+| `column_order` | `play,file,title,artists,album,albumartist,cover,status` | Order of the list's columns. `play` must stay first and every column must appear exactly once, otherwise the default order is used. |
+| `column_widths` | `play:40,file:230,title:220,...` | Width of each column in pixels (20 to 3000). A column that is missing or invalid keeps its default width. |
+| `cover_image` | path | The image chosen in *Cover image* (empty = none). |
+
+The column order is saved as soon as you finish moving a heading; the widths when you finish dragging a column border and when you close the program. To get the default layout back, delete the `column_order` and `column_widths` lines.
 
 You can edit the file with any text editor while the program is closed, or delete it to go back to the defaults.
 
@@ -379,10 +449,16 @@ python music_tagger_z.py --extract-icons DIR   # write music_tagger_z.svg / .ico
 | Error: *file is read-only* | Remove the read-only attribute (Windows: Properties, untick *Read-only*; Linux: `chmod u+w file`). |
 | Error: *not enough free disk space* | A temporary copy (and a backup, if enabled) needs room on the drive: free at least the file's size plus 2 MB. |
 | Error: *audio data would have changed - aborted* | The safety check stopped a write that would have altered the audio. The original is untouched. Please report it with the file format. |
-| Several artists show as `A/B` after saving an MP3 | The file uses ID3v2.3, which stores them as one text `A/B`. This is normal. For separate values use ID3v2.4 (new tags: set *ID3 for files without tags* to v2.4). |
+| Several artists show as `A/B` after saving an MP3 | The file uses ID3v2.3, which stores them as one text `A/B`. This is normal. For separate values use ID3v2.4 (new tags: set *Tag version for MP3s without tags* to v2.4). |
 | I changed the theme but nothing happened | The theme is applied the next time you start the program. |
 | After moving the project folder on Linux the shortcut does nothing | The shortcuts remember the folder path. Run `build.sh` again from the new place. |
 | A hidden file like `.song.mtz1234.tmp.mp3` is in my folder | It is the temporary copy of a save that was interrupted (for example the computer lost power). It is safe to delete; the original is intact. |
+| Hovering a row shows *Install Pillow to preview this cover* | The cover is not a PNG or GIF and the optional Pillow library is missing. Run `pip install pillow` (or re-run `build.sh`; on Windows rebuild with `build.bat`). |
+| Hovering a row shows *The cover image could not be shown* | The picture stored in the file is damaged or in an unusual format. The file itself is not affected. |
+| No preview window appears when I hover | Keep the pointer still on the row for a moment, and not on the play button (that one shows *Click to play*). The preview is also skipped while a save is running. |
+| *Image not usable* when choosing a cover | Only JPEG and PNG images up to 20 MB are accepted. |
+| The log says *Cover not applied to ...: WMA files do not support it* | WMA files cannot receive a cover. The other selected files were handled normally. |
+| The columns went back to the default order or width | The `column_order` / `column_widths` lines of the settings file were missing or invalid (for example edited by hand). Arrange the columns again; they are saved automatically. |
 | A shortcut was not created | Read the last lines printed by `build.sh` / `build.bat`: they show the exact folder used or the reason it could not be created. |
 
 ---
@@ -396,6 +472,8 @@ python music_tagger_z.py --extract-icons DIR   # write music_tagger_z.svg / .ico
 - **Soundtracks and compilations:** put the game or film name in *Album* and the composer or `Various Artists` in *Album artist*; keep the individual performers in *Artist(s)*.
 - **Disc/Track filenames** such as `Name_Disc_2_Track_5.mp3` give you the album for free, but the title is only `Track 5` - paste the real names into the Title box (or the track list from where you got the music).
 - **Players not updating?** Most players cache tags. Refresh or re-scan the library after saving.
+- **A cover for a whole album:** choose the image once, press `Ctrl+A` in the list and click **Apply to all selected**. Rest the mouse on a few rows afterwards to check the covers before saving.
+- **Make the list fit your screen:** drag the column borders and headings - the layout is remembered next time.
 - **Test on a copy first** if you are nervous - or keep *Keep a backup...* ticked (the default).
 
 ---
@@ -404,7 +482,9 @@ python music_tagger_z.py --extract-icons DIR   # write music_tagger_z.svg / .ico
 
 ## 14. Limitations
 
-- Edits only **Title, Artist(s), Album and Album artist**. It does not edit track/disc numbers, year, genre, comments or cover art, and it does not rename files.
+- Edits only **Title, Artist(s), Album, Album artist** and the **front cover image**. It does not edit track/disc numbers, year, genre or comments, and it does not rename files.
+- Cover images must be JPEG or PNG, up to 20 MB, and WMA files cannot receive one.
+- The hover preview of JPEG covers needs the optional Pillow library.
 - WAV, AIFF, raw AAC and APE files are not supported.
 - Ogg, Opus and WMA files are verified by duration, sample rate, channels and tag read-back rather than by a byte-level audio fingerprint.
 - ID3v2.3 stores several artists as `A/B` (see [section 5](#en-fields)).
@@ -425,10 +505,10 @@ rm -f ~/.local/share/icons/Music_Tagger_Z.svg
 rm -f ~/Desktop/Music_Tagger_Z.desktop        # or your localized Desktop folder
 ```
 
-Then delete the project folder. To remove `mutagen` as well (only if nothing else uses it):
+Then delete the project folder. To remove `mutagen` and Pillow as well (only if nothing else uses them):
 
 ```bash
-python3 -m pip uninstall mutagen --break-system-packages
+python3 -m pip uninstall mutagen pillow --break-system-packages
 ```
 
 (drop `--break-system-packages` if your system does not need it).
@@ -453,7 +533,7 @@ Delete `Music_Tagger_Z.exe` (and the project folder), the **Music Tagger Z** sho
 2. [Instalação](#pt-install)
 3. [A janela, passo a passo](#pt-tour)
 4. [Etiquetando um álbum: passo a passo completo](#pt-workflow)
-5. [Os quatro campos](#pt-fields)
+5. [Os quatro campos e a imagem de capa](#pt-fields)
 6. [Como os nomes de arquivo são interpretados](#pt-guessing)
 7. [Status e cores](#pt-status)
 8. [Referência de botões e opções](#pt-reference)
@@ -479,7 +559,7 @@ O **Music Tagger Z** transforma essa dica em tags de verdade:
 2. Mostra as sugestões em uma lista. **Você** confere e corrige.
 3. Quando você mandar, ele **grava** as tags nos arquivos - de um jeito pensado para que um arquivo nunca seja danificado.
 
-Ele edita quatro campos: **Título**, **Artista(s)**, **Álbum** e **Artista do álbum**. Todo o resto dos seus arquivos (capa, letras, número da faixa, gênero, ano, ReplayGain...) é deixado em paz.
+Ele edita quatro campos de texto: **Título**, **Artista(s)**, **Álbum** e **Artista do álbum** - e, se você pedir, define uma **imagem de capa**. Todo o resto dos seus arquivos (letras, número da faixa, gênero, ano, ReplayGain, outras imagens...) é deixado em paz.
 
 ---
 
@@ -494,6 +574,9 @@ Ele edita quatro campos: **Título**, **Artista(s)**, **Álbum** e **Artista do 
 | Python | 3.10 ou mais novo | 3.10 ou mais novo, **só no PC que compila o .exe** |
 | Tk (tkinter) | Necessário (o `build.sh` instala se faltar) | Já vem no instalador do python.org |
 | `mutagen` | Instalado pelo `build.sh` | Instalado pelo `build.bat` em um ambiente temporário |
+| Pillow *(opcional)* | Instalado pelo `build.sh` | Instalado pelo `build.bat` e embutido no `.exe` |
+
+O Pillow só serve para mostrar a prévia da capa (na caixa da capa do arquivo selecionado e quando você deixa o mouse parado sobre uma linha). Sem ele o programa funciona por completo; capas PNG e GIF continuam aparecendo na prévia, capas JPEG não.
 
 ### Linux (BigLinux, Manjaro/Arch, Debian/Ubuntu, Fedora...)
 
@@ -507,7 +590,7 @@ chmod +x build.sh
 O `build.sh`:
 
 - encontra o Python 3.10+ e confere o Tk (instalando com `pacman`, `apt-get` ou `dnf` se faltar);
-- instala o `mutagen` para o seu usuário com `pip install --user` (em sistemas que bloqueiam isso, tenta de novo com `--break-system-packages`);
+- instala o `mutagen` para o seu usuário com `pip install --user` (em sistemas que bloqueiam isso, tenta de novo com `--break-system-packages`) e depois o Pillow do mesmo jeito - o Pillow é um extra opcional, então, se não puder ser instalado, a instalação continua com um aviso;
 - extrai o ícone embutido e o instala em `~/.local/share/icons/`;
 - cria um lançador `~/.local/bin/Music_Tagger_Z`, uma **entrada no menu de aplicativos** (`~/.local/share/applications/Music_Tagger_Z.desktop`) e um **atalho na Área de Trabalho**;
 - mostra o local exato de cada coisa criada e atualiza o cache do menu do KDE;
@@ -522,7 +605,7 @@ A entrada fica no lançador de aplicativos em *Multimídia* (*Som e Vídeo*), ou
 Dê dois cliques em **`build.bat`** (ou rode-o em um terminal). Ele:
 
 - encontra o Python 3.10+ e cria um ambiente virtual temporário;
-- instala o PyInstaller e o `mutagen` nele;
+- instala o PyInstaller, o `mutagen` e o Pillow nele;
 - gera um único arquivo, **`Music_Tagger_Z.exe`**, na mesma pasta, com o ícone embutido;
 - cria um atalho na **Área de Trabalho** e outro no **Menu Iniciar** (ele pergunta ao Windows quais são as pastas reais, então uma Área de Trabalho redirecionada para o OneDrive também funciona) e mostra onde os colocou;
 - atualiza o cache de ícones da Pesquisa do Windows (isso reinicia o processo do Menu Iniciar rapidamente - a barra de tarefas pisca uma vez);
@@ -533,9 +616,11 @@ O `.exe` resultante é independente: copie para onde quiser, sem precisar de Pyt
 ### Executando direto do código-fonte (qualquer sistema)
 
 ```bash
-pip install mutagen
+pip install mutagen pillow
 python music_tagger_z.py
 ```
+
+O Pillow é opcional (prévia de imagens JPEG); só o `pip install mutagen` já basta para etiquetar arquivos.
 
 ---
 
@@ -549,14 +634,29 @@ De cima para baixo:
 |---|---|
 | **Cabeçalho** | Nome do programa, chaves de **Tema** (Escuro / Claro) e **Idioma** (EN / PT). |
 | **Pasta de músicas** | A pasta a carregar. **Procurar...** escolhe, **Adicionar arquivos...** adiciona arquivos avulsos, **Incluir subpastas** lê também as subpastas, **Carregar pasta** carrega. |
-| **Padrão do nome do arquivo** | Diz ao programa como seus nomes estão organizados (veja a [seção 6](#pt-guessing)). Ao lado: *Remover lixo...* e *ID3 para arquivos sem tags*. |
+| **Padrão do nome do arquivo** | Diz ao programa como seus nomes estão organizados (veja a [seção 6](#pt-guessing)). Ao lado: *Remover lixo...* e *Versão da tag para MP3 sem tags*. |
 | **Opções de backup / artista do álbum** | *Guardar um backup de cada original antes de salvar* e *Se o artista do álbum estiver vazio, usar o primeiro artista*. |
-| **Informações do álbum para vários arquivos** | Digite um *Álbum* e/ou *Artista do álbum* e aplique a todos os arquivos ou só aos selecionados. |
-| **Lista de arquivos** | Uma linha por arquivo: nome, título, artista(s), álbum, artista do álbum e **status**. Selecione uma ou várias linhas. |
+| **Informações do álbum e imagem de capa para vários arquivos** | Digite um *Álbum* e/ou *Artista do álbum* e aplique a todos os arquivos ou só aos selecionados. Logo abaixo, escolha uma *Imagem de capa* e aplique aos arquivos selecionados. |
+| **Lista de arquivos** | Uma linha por arquivo: botão de tocar, nome, título, artista(s), álbum, artista do álbum, **capa** (Sim / Não / Nova) e **status**. Selecione uma ou várias linhas. Veja *Trabalhando com a lista de arquivos* abaixo. |
 | **Botões da lista** | *Remover selecionados da lista* e *Limpar lista* (nunca apagam arquivos do disco). |
-| **Arquivo selecionado** | O editor da linha destacada: Título, Artista(s), Álbum, Artista do álbum, mais *Trocar título / artista*, *Adivinhar de novo pelo nome* e *Reverter*. |
+| **Arquivo selecionado** | O editor da linha destacada: Título, Artista(s), Álbum, Artista do álbum, mais *Trocar título / artista*, *Adivinhar de novo pelo nome* e *Reverter*. À direita, a **caixa da capa** mostra sempre a capa do arquivo selecionado (veja [Imagens de capa](#pt-cover)). |
 | **Linha de salvar** | *Salvar todas as alterações*, *Salvar selecionados* e uma barra de progresso. |
 | **Registro** | Um histórico curto do que foi carregado, salvo ou falhou. |
+
+### Trabalhando com a lista de arquivos
+
+| Faça isto | O que acontece |
+|---|---|
+| **Clique no botão de tocar** (primeira coluna) | Toca o arquivo no player padrão do sistema. **Clicar duas vezes** em qualquer outro ponto da linha faz o mesmo. |
+| **Selecione uma linha** | A **caixa da capa**, à direita do painel *Arquivo selecionado*, mostra a capa desse arquivo (veja [Imagens de capa](#pt-cover)). |
+| **Deixe o mouse parado sobre uma linha** | Depois de um instante, uma janelinha mostra a **imagem de capa** do arquivo e o tamanho original em pixels - sem precisar selecionar a linha antes (veja [Imagens de capa](#pt-cover)). |
+| **Clique com o botão direito** em uma linha | Abre o gerenciador de arquivos com aquele arquivo selecionado (Dolphin, Nautilus, Explorer, Finder...). |
+| **Arraste uma linha** para cima ou para baixo | Reordena a lista. Várias linhas selecionadas se movem juntas. |
+| **Clique no título de uma coluna** | Ordena por ela de A a Z; clique de novo para Z-A. Números são ordenados do jeito natural (2 antes de 10) e células vazias ficam no fim. |
+| **Arraste um título** para o lado | Move a coluna (a coluna do botão de tocar sempre fica em primeiro). |
+| **Arraste a borda** entre dois títulos | Muda a largura da coluna. |
+
+Arquivos com alterações esperando para serem salvas ficam no topo da lista, qualquer que seja a ordenação. A **ordem e a largura das colunas são lembradas** entre as sessões no arquivo de configurações ([seção 10](#pt-settings)). A ordem das linhas não é lembrada - a última pasta é simplesmente escaneada de novo ao abrir o programa.
 
 ---
 
@@ -572,7 +672,7 @@ Imagine uma pasta `Neon Skyline` com arquivos como `Luna Vega - Neon Skyline.mp3
 
 **Passo 3 - Corrigir os diferentes.** Digite direto na caixa Título ou Artista(s) da linha selecionada. A linha atualiza enquanto você digita. Separe vários artistas com `;`, por exemplo `Kite Runners; Mira`.
 
-**Passo 4 - Informações do álbum.** Digite o álbum (ex.: `Neon Skyline`) e, se quiser, um artista do álbum (ex.: `Various Artists`) em **Informações do álbum para vários arquivos** e clique em **Aplicar a todos**. *Álbum = nome da pasta* copia o nome da pasta para a caixa Álbum para você.
+**Passo 4 - Informações do álbum.** Digite o álbum (ex.: `Neon Skyline`) e, se quiser, um artista do álbum (ex.: `Various Artists`) em **Informações do álbum para vários arquivos** e clique em **Aplicar a todos**. *Álbum = nome da pasta* copia o nome da pasta para a caixa Álbum para você. Se quiser definir também uma capa, clique em **Escolher imagem...**, selecione as linhas e clique em **Aplicar a todos os selecionados** (veja [Imagens de capa](#pt-cover)).
 
 **Passo 5 - Salvar.** Clique em **Salvar todas as alterações**. Uma janela explica o que vai acontecer e pede confirmação. Depois de aceitar, cada arquivo é gravado com segurança; as linhas ficam verdes e mostram **Salvo**, e o registro lista cada arquivo.
 
@@ -582,7 +682,7 @@ Imagine uma pasta `Neon Skyline` com arquivos como `Luna Vega - Neon Skyline.mp3
 
 <a id="pt-fields"></a>
 
-## 5. Os quatro campos
+## 5. Os quatro campos e a imagem de capa
 
 | Campo | Observações |
 |---|---|
@@ -604,7 +704,43 @@ Regras que valem para todos os campos:
 | ID3v2.4 (MP3), FLAC, Ogg, Opus, M4A, WMA | Dois valores separados: *A* e *B* |
 | ID3v2.3 (MP3) | Um texto: `A/B` (a convenção do v2.3 - o formato não consegue guardar valores separados) |
 
-Um MP3 que já tem tag ID3 mantém a versão (v2.3 continua v2.3, v2.4 continua v2.4; uma tag v2.2 antiga é atualizada para v2.3). Para MP3 **sem** tags, a opção *ID3 para arquivos sem tags* escolhe v2.3 (mais compatível, padrão) ou v2.4.
+Um MP3 que já tem tag ID3 mantém a versão (v2.3 continua v2.3, v2.4 continua v2.4; uma tag v2.2 antiga é atualizada para v2.3). Para MP3 **sem** tags, a opção *Versão da tag para MP3 sem tags* escolhe v2.3 (mais compatível, padrão) ou v2.4.
+
+<a id="pt-cover"></a>
+
+### Imagens de capa
+
+Além dos campos de texto, o programa pode definir a **capa (frente)** dos seus arquivos. Os controles ficam no painel *Informações do álbum e imagem de capa para vários arquivos*:
+
+1. Clique em **Escolher imagem...** e escolha um arquivo JPEG ou PNG (até 20 MB). O nome aparece na linha *Imagem de capa*. (**Redefinir imagem** esquece a escolha.)
+2. Selecione os arquivos na lista e clique em **Aplicar a todos os selecionados**. Se você ainda não escolheu uma imagem, o programa pede uma antes.
+3. As linhas passam a mostrar **Nova** na coluna **Capa** e contam como *Editado*. Nada foi gravado ainda.
+4. Clique em **Salvar todas as alterações** (ou **Salvar selecionados**). A capa passa pelo mesmo procedimento seguro das tags ([seção 9](#pt-saving)), com os mesmos backups.
+
+Vale saber:
+
+- Só a **capa (frente)** é substituída; outras imagens que o arquivo tenha são mantidas. (Arquivos M4A / MP4 não têm tipos de imagem, então a capa deles é simplesmente trocada.)
+- **Arquivos WMA não aceitam capa.** Eles são pulados e o registro avisa.
+- **Reverter** descarta a capa que a linha estava esperando para receber. **Redefinir imagem** não faz isso: as linhas que já receberam a imagem continuam com ela até você salvar ou reverter.
+- A coluna **Capa** mostra **Sim** quando o arquivo já contém uma imagem, **Não** quando não tem nenhuma e **Nova** enquanto uma capa espera para ser gravada.
+- A imagem escolhida é lembrada no arquivo de configurações, então continua escolhida na próxima vez que você abrir o programa.
+
+#### Caixa da capa do arquivo selecionado
+
+À direita do painel **Arquivo selecionado** há uma caixa quadrada chamada *Capa do arquivo selecionado*. Clique numa linha e a caixa mostra a capa desse arquivo, com o tamanho original em pixels embaixo.
+
+- Se uma capa nova estiver esperando para ser gravada, a caixa mostra **essa** imagem e acrescenta *Nova* ao lado do tamanho. Depois de salvar, mostra a capa que agora está dentro do arquivo.
+- Com várias linhas selecionadas ela informa quantas são, sem nenhuma selecionada pede que você selecione um arquivo, e um arquivo sem imagem mostra *Este arquivo não tem imagem de capa*.
+- Assim como a prévia ao passar o mouse, ela só **lê** o arquivo e não lê o arquivo de novo enquanto um salvamento está em andamento.
+
+#### Prévia da capa ao passar o mouse
+
+A prévia ao passar o mouse funciona em **qualquer** linha, selecionada ou não, e independe da caixa da capa acima. Deixe o mouse parado sobre uma linha (em qualquer ponto, menos no botão de tocar) por cerca de um terço de segundo e uma janelinha mostra a imagem de capa do arquivo, com o tamanho original em pixels embaixo. A imagem é reduzida para caber (cerca de 260 pixels no lado maior, mais em telas de alta resolução); imagens pequenas não são ampliadas.
+
+- Se uma capa nova espera para ser gravada, a prévia mostra **essa** imagem.
+- Um arquivo sem imagem mostra *Este arquivo não tem imagem de capa*. Se o arquivo tiver imagens, mas nenhuma marcada como capa (frente), a primeira é mostrada.
+- A prévia só **lê** o arquivo - nunca o altera - e é ignorada enquanto uma gravação está em andamento.
+- Capas JPEG (as mais comuns) precisam da biblioteca opcional **Pillow**, que os scripts de compilação instalam. Sem ela, capas PNG e GIF continuam aparecendo e, para as outras, a janela diz *Instale o Pillow para ver esta capa: pip install pillow*. Uma imagem danificada mostra *Não foi possível mostrar a imagem de capa*.
 
 ---
 
@@ -667,6 +803,8 @@ O programa lê o nome do arquivo (sem a extensão) e aplica estes passos:
 
 No painel **Arquivo selecionado**, uma caixa individual com texto dourado é um valor adivinhado; ela volta ao normal assim que você a edita.
 
+Uma capa nova esperando para ser gravada também conta como alteração: a linha mostra **Editado** (e **Nova** na coluna Capa).
+
 Com *Se o artista do álbum estiver vazio, usar o primeiro artista* marcado, a coluna Artista do álbum mostra o valor que será gravado seguido de `(auto)`.
 
 ---
@@ -699,9 +837,9 @@ Com *Se o artista do álbum estiver vazio, usar o primeiro artista* marcado, a c
 |---|---|
 | **Guardar um backup de cada original antes de salvar** | Copia cada original para `_tag_backups/<data_hora>/` dentro da própria pasta antes de substituí-lo. Ligado por padrão. |
 | **Se o artista do álbum estiver vazio, usar o primeiro artista** | Para arquivos sem artista do álbum (no arquivo ou na lista), grava o primeiro artista como artista do álbum. Desligado por padrão. |
-| **ID3 para arquivos sem tags** | Versão do ID3 para MP3 que ainda não têm tag: v2.3 (mais compatível) ou v2.4. Arquivos que já têm tag mantêm a versão. |
+| **Versão da tag para MP3 sem tags** | Versão do ID3 para MP3 que ainda não têm tag: v2.3 (mais compatível) ou v2.4. Arquivos que já têm tag mantêm a versão. |
 
-### Informações do álbum para vários arquivos
+### Informações do álbum e imagem de capa para vários arquivos
 
 | Controle | O que faz |
 |---|---|
@@ -709,6 +847,10 @@ Com *Se o artista do álbum estiver vazio, usar o primeiro artista* marcado, a c
 | **Aplicar a todos** | Aplica a todos os arquivos da lista. |
 | **Aplicar aos selecionados** | Aplica só às linhas selecionadas. |
 | **Álbum = nome da pasta** | Coloca o nome da pasta na caixa Álbum (só é aplicado quando você usar um botão *Aplicar*). |
+| **Imagem de capa** | Mostra o nome da imagem escolhida (ou *Nenhuma imagem escolhida*). |
+| **Escolher imagem...** | Escolhe uma imagem JPEG ou PNG (até 20 MB). Nenhum arquivo é alterado ainda. |
+| **Redefinir imagem** | Esquece a imagem escolhida. As linhas que já a receberam continuam com ela esperando. |
+| **Aplicar a todos os selecionados** | Marca a imagem como a nova capa (frente) só das linhas **selecionadas** (arquivos WMA são pulados). É gravada quando você salva. Veja [Imagens de capa](#pt-cover). |
 
 ### Arquivo selecionado
 
@@ -717,7 +859,8 @@ Com *Se o artista do álbum estiver vazio, usar o primeiro artista* marcado, a c
 | **Título**, **Artista(s)**, **Álbum**, **Artista do álbum** | Editam o arquivo destacado. As mudanças aparecem na lista na hora. Com várias linhas selecionadas as caixas ficam desativadas - use os botões abaixo ou o painel do álbum. |
 | **Trocar título / artista** | Troca os dois valores em todas as linhas selecionadas. Linhas sem artista são puladas (e avisadas no registro). |
 | **Adivinhar de novo pelo nome** | Relê o nome do arquivo das linhas selecionadas e troca Título/Artista(s) pela nova sugestão (também preenche um Álbum vazio se o nome tiver padrão Disc/Track). |
-| **Reverter** | Volta as linhas selecionadas ao que está no arquivo, mais sugestões novas para os campos vazios. |
+| **Reverter** | Volta as linhas selecionadas ao que está no arquivo, mais sugestões novas para os campos vazios. Também descarta uma capa que esperava para ser gravada. |
+| **Caixa da capa** | À direita das caixas: a capa do arquivo selecionado e seu tamanho em pixels. Passar o mouse sobre qualquer linha continua mostrando a prévia maior sem precisar selecioná-la. |
 
 ### Salvar
 
@@ -750,6 +893,8 @@ Se **qualquer** etapa falhar, as seguintes não são executadas, o arquivo tempo
 
 **Ogg, Opus e WMA** não têm impressão digital de áudio em nível de byte; são verificados por duração, taxa de amostragem, canais e releitura das tags.
 
+**Quando uma capa faz parte da gravação**, espera-se que a quantidade de imagens mude, e a capa (frente) relida da cópia precisa ser, byte a byte, a imagem que você escolheu; caso contrário o arquivo não é substituído.
+
 **Durante a gravação** a janela não pode ser fechada, para que o próprio programa nunca interrompa uma gravação pela metade.
 
 ### Backups e como restaurar
@@ -776,8 +921,13 @@ O programa lembra suas escolhas em um arquivo `.ini` **ao lado do programa** (as
 | `recursive` | `True` / `False` | *Incluir subpastas*. |
 | `backup` | `True` / `False` | *Guardar um backup...* |
 | `clean_junk` | `True` / `False` | *Remover lixo...* |
-| `aa_fallback` | `True` / `False` | *Se o artista do álbum estiver vazio...* |
-| `id3_new` | `3`, `4` | Versão do ID3 para arquivos sem tags. |
+| `use_first_artist_if_album_artist_empty` | `True` / `False` | *Se o artista do álbum estiver vazio...* (versões antigas usavam `aa_fallback`; esse nome ainda é entendido). |
+| `new_mp3_tag_version` | `ID3v2.3`, `ID3v2.4` | Versão da tag para MP3 sem tags (versões antigas usavam `id3_new` = `3` / `4`; ainda é entendido). |
+| `column_order` | `play,file,title,artists,album,albumartist,cover,status` | Ordem das colunas da lista. `play` precisa ficar em primeiro e cada coluna deve aparecer exatamente uma vez, senão a ordem padrão é usada. |
+| `column_widths` | `play:40,file:230,title:220,...` | Largura de cada coluna em pixels (20 a 3000). Uma coluna ausente ou inválida mantém a largura padrão. |
+| `cover_image` | caminho | A imagem escolhida em *Imagem de capa* (vazio = nenhuma). |
+
+A ordem das colunas é salva assim que você termina de mover um título; as larguras, quando você termina de arrastar uma borda e quando fecha o programa. Para voltar ao layout padrão, apague as linhas `column_order` e `column_widths`.
 
 Você pode editar o arquivo com qualquer editor de texto com o programa fechado, ou apagá-lo para voltar aos padrões.
 
@@ -811,10 +961,16 @@ O `--extract-icons` é o que os scripts de compilação usam para obter o ícone
 | Erro: *file is read-only* | Remova o atributo somente leitura (Windows: Propriedades, desmarque *Somente leitura*; Linux: `chmod u+w arquivo`). |
 | Erro: *not enough free disk space* | Uma cópia temporária (e um backup, se ligado) precisa de espaço no disco: libere pelo menos o tamanho do arquivo mais 2 MB. |
 | Erro: *audio data would have changed - aborted* | A verificação de segurança barrou uma gravação que alteraria o áudio. O original está intacto. Por favor, informe o problema com o formato do arquivo. |
-| Vários artistas aparecem como `A/B` depois de salvar um MP3 | O arquivo usa ID3v2.3, que os guarda como um texto único `A/B`. É normal. Para valores separados use ID3v2.4 (para tags novas: ajuste *ID3 para arquivos sem tags* para v2.4). |
+| Vários artistas aparecem como `A/B` depois de salvar um MP3 | O arquivo usa ID3v2.3, que os guarda como um texto único `A/B`. É normal. Para valores separados use ID3v2.4 (para tags novas: ajuste *Versão da tag para MP3 sem tags* para v2.4). |
 | Mudei o tema e nada aconteceu | O tema é aplicado na próxima vez que você abrir o programa. |
 | Depois de mover a pasta do projeto no Linux o atalho não faz nada | Os atalhos guardam o caminho da pasta. Rode o `build.sh` de novo no novo local. |
 | Há um arquivo oculto como `.musica.mtz1234.tmp.mp3` na minha pasta | É a cópia temporária de uma gravação interrompida (por exemplo, o computador perdeu energia). Pode apagar; o original está intacto. |
+| Ao passar o mouse aparece *Instale o Pillow para ver esta capa* | A capa não é PNG nem GIF e a biblioteca opcional Pillow não está instalada. Rode `pip install pillow` (ou rode o `build.sh` de novo; no Windows, compile de novo com o `build.bat`). |
+| Ao passar o mouse aparece *Não foi possível mostrar a imagem de capa* | A imagem guardada no arquivo está danificada ou em um formato incomum. O arquivo em si não é afetado. |
+| A janelinha de prévia não aparece | Deixe o ponteiro parado sobre a linha por um instante, e não sobre o botão de tocar (esse mostra *Clique para tocar*). A prévia também é ignorada enquanto uma gravação está em andamento. |
+| *Imagem inválida* ao escolher uma capa | Só imagens JPEG e PNG de até 20 MB são aceitas. |
+| O registro diz *Capa não aplicada a ...: arquivos WMA não suportam* | Arquivos WMA não aceitam imagem de capa. Os outros arquivos selecionados foram tratados normalmente. |
+| As colunas voltaram à ordem ou largura padrão | As linhas `column_order` / `column_widths` do arquivo de configurações estavam ausentes ou inválidas (por exemplo, editadas à mão). Arrume as colunas de novo; elas são salvas automaticamente. |
 | Um atalho não foi criado | Leia as últimas linhas mostradas pelo `build.sh` / `build.bat`: elas indicam a pasta exata usada ou o motivo de não ter sido possível criar. |
 
 ---
@@ -828,6 +984,8 @@ O `--extract-icons` é o que os scripts de compilação usam para obter o ícone
 - **Trilhas sonoras e coletâneas:** coloque o nome do jogo ou filme em *Álbum* e o compositor ou `Various Artists` em *Artista do álbum*; deixe os intérpretes de cada faixa em *Artista(s)*.
 - **Nomes Disc/Track** como `Nome_Disc_2_Track_5.mp3` já rendem o álbum, mas o título fica só `Track 5` - cole os nomes reais na caixa Título (ou a lista de faixas do lugar de onde veio a música).
 - **O player não atualizou?** A maioria dos players guarda as tags em cache. Atualize ou reescaneie a biblioteca depois de salvar.
+- **Uma capa para o álbum inteiro:** escolha a imagem uma vez, use `Ctrl+A` na lista e clique em **Aplicar a todos os selecionados**. Depois deixe o mouse parado sobre algumas linhas para conferir as capas antes de salvar.
+- **Deixe a lista do seu jeito:** arraste as bordas e os títulos das colunas - o layout é lembrado da próxima vez.
 - **Teste em uma cópia primeiro** se estiver inseguro - ou mantenha *Guardar um backup...* marcado (o padrão).
 
 ---
@@ -836,7 +994,9 @@ O `--extract-icons` é o que os scripts de compilação usam para obter o ícone
 
 ## 14. Limitações
 
-- Edita **somente Título, Artista(s), Álbum e Artista do álbum**. Não edita número de faixa/disco, ano, gênero, comentários nem capa, e não renomeia arquivos.
+- Edita **somente Título, Artista(s), Álbum, Artista do álbum** e a **imagem de capa (frente)**. Não edita número de faixa/disco, ano, gênero nem comentários, e não renomeia arquivos.
+- As imagens de capa precisam ser JPEG ou PNG, de até 20 MB, e arquivos WMA não aceitam capa.
+- A prévia ao passar o mouse para capas JPEG precisa da biblioteca opcional Pillow.
 - Arquivos WAV, AIFF, AAC puro e APE não são suportados.
 - Arquivos Ogg, Opus e WMA são verificados por duração, taxa de amostragem, canais e releitura das tags, e não por uma impressão digital do áudio em nível de byte.
 - O ID3v2.3 guarda vários artistas como `A/B` (veja a [seção 5](#pt-fields)).
@@ -857,10 +1017,10 @@ rm -f ~/.local/share/icons/Music_Tagger_Z.svg
 rm -f ~/Desktop/Music_Tagger_Z.desktop        # ou a sua pasta da Área de Trabalho traduzida
 ```
 
-Depois apague a pasta do projeto. Para remover também o `mutagen` (só se nada mais o usar):
+Depois apague a pasta do projeto. Para remover também o `mutagen` e o Pillow (só se nada mais os usar):
 
 ```bash
-python3 -m pip uninstall mutagen --break-system-packages
+python3 -m pip uninstall mutagen pillow --break-system-packages
 ```
 
 (tire o `--break-system-packages` se o seu sistema não exigir).

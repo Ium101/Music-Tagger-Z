@@ -1699,6 +1699,9 @@ _STRINGS = {
         "tip_nocover": "This file has no cover image",
         "tip_nopreview": "Install Pillow to preview this cover:\npip install pillow",
         "tip_badimg": "The cover image could not be shown",
+        "prev_title": "Cover of the selected file",
+        "prev_none": "Select a file to see its cover",
+        "prev_multi": "{n} files selected",
         "log_folder_err": "Could not open the folder of {name} - {err}",
         "log_play_err": "Could not play {name} - {err}",
         "credits": "Made by Ium101",
@@ -1775,6 +1778,9 @@ _STRINGS = {
         "tip_nocover": "Este arquivo não tem imagem de capa",
         "tip_nopreview": "Instale o Pillow para ver esta capa:\npip install pillow",
         "tip_badimg": "Não foi possível mostrar a imagem de capa",
+        "prev_title": "Capa do arquivo selecionado",
+        "prev_none": "Selecione um arquivo para ver a capa",
+        "prev_multi": "{n} arquivos selecionados",
         "log_folder_err": "Não foi possível abrir a pasta de {name} - {err}",
         "log_play_err": "Não foi possível tocar {name} - {err}",
         "credits": "Feito por Ium101",
@@ -1960,7 +1966,10 @@ class App:
         self._drag = None
         self._tip = self._tip_after = self._tip_cell = None
         self._cover_cache = OrderedDict()      # (file, mtime) -> thumbnail entry for the hover popup
-        self._cover_box = int(260 * min(2.0, max(1.0, self.root.winfo_fpixels("1i") / 96)))
+        _dpi = min(2.0, max(1.0, self.root.winfo_fpixels("1i") / 96))
+        self._cover_box = int(260 * _dpi)      # hover popup image size
+        self._panel_box = int(128 * _dpi)      # size of the always-visible cover box in the editor
+        self._panel_after = None
 
         self._build_ui()
         self._style_ttk()
@@ -2152,6 +2161,20 @@ class App:
             self.ed_vars[field].trace_add("write", lambda *_a, f=field: self._on_editor_change(f))
         ed.columnconfigure(0, weight=1)
         ed.columnconfigure(2, weight=1)
+        # Cover box: always shows the cover of the selected file. The hover popup on the
+        # rows keeps working independently (it needs no selection at all).
+        pv = tk.Frame(ed, bg=SURFACE)
+        pv.grid(row=0, column=4, rowspan=6, sticky="n", padx=(6, 12), pady=(6, 8))
+        self._label(pv, "prev_title", bg=SURFACE).pack(anchor="w")
+        box = tk.Frame(pv, bg=BG, width=self._panel_box, height=self._panel_box,
+                       highlightthickness=1, highlightbackground=BORDER)
+        box.pack(pady=(4, 3))
+        box.pack_propagate(False)
+        self.lbl_cover = tk.Label(box, bg=BG, fg=MUTED, font=UI_FONT(8), bd=0,
+                                  wraplength=self._panel_box - 16, justify="center")
+        self.lbl_cover.pack(expand=True)
+        self.lbl_cover_info = tk.Label(pv, bg=SURFACE, fg=MUTED, font=UI_FONT(8))
+        self.lbl_cover_info.pack()
         btns = tk.Frame(ed, bg=SURFACE)
         btns.grid(row=5, column=0, columnspan=4, sticky="w", padx=10, pady=(2, 8))
         self._button(btns, "reguess", self._reguess_selected).pack(side="left", padx=(0, 6))
@@ -2834,14 +2857,16 @@ class App:
                  highlightthickness=1, highlightbackground=ACCENT, justify="left").pack()
         self._place_tip(tip, x, y)
 
-    def _cover_entry(self, tr):
-        """Cached thumbnail of the track's cover: None = no cover, {'photo': None} = the image
-        could not be decoded. A cover that is chosen but not saved yet is previewed too."""
+    def _cover_entry(self, tr, box=None):
+        """Cached thumbnail (at most box x box px) of the track's cover: None = no cover,
+        {'photo': None} = the image could not be decoded. A cover that is chosen but not
+        saved yet is previewed too."""
+        box = box or self._cover_box
         if tr.cover is not None:
-            key, data = ("new", id(tr.cover["data"])), tr.cover["data"]
+            key, data = ("new", id(tr.cover["data"]), box), tr.cover["data"]
         else:
             try:
-                key, data = (str(tr.path), tr.path.stat().st_mtime_ns), None
+                key, data = (str(tr.path), tr.path.stat().st_mtime_ns, box), None
             except OSError:
                 return None
         if key in self._cover_cache:
@@ -2855,12 +2880,12 @@ class App:
         entry = None
         if data:
             try:
-                photo, w, h = _cover_photo(data, self._cover_box)
+                photo, w, h = _cover_photo(data, box)
                 entry = {"photo": photo, "w": w, "h": h}
             except Exception:
                 entry = {"photo": None}
         self._cover_cache[key] = entry
-        while len(self._cover_cache) > 40:
+        while len(self._cover_cache) > 80:
             self._cover_cache.popitem(last=False)
         return entry
 
@@ -2904,6 +2929,43 @@ class App:
         if forget:
             self._tip_cell = None
 
+    # ---- cover box of the selected file ------------------------------------------------
+    def _schedule_cover_panel(self):
+        """Refresh the cover box a moment later, so holding an arrow key to run down the
+        list doesn't read a file's cover for every row it passes."""
+        if self._panel_after:
+            self.root.after_cancel(self._panel_after)
+        self._panel_after = self.root.after(60, self._refresh_cover_panel)
+
+    def _set_cover_panel(self, photo=None, text="", info=""):
+        self.lbl_cover.configure(image=photo or "", text="" if photo else text)
+        self.lbl_cover.image = photo                # keep a reference alive
+        self.lbl_cover_info.configure(text=info)
+
+    def _refresh_cover_panel(self):
+        self._panel_after = None
+        sel = self._selected()
+        if len(sel) != 1:
+            self._set_cover_panel(text=self.t("prev_multi", n=len(sel)) if sel else self.t("prev_none"))
+            return
+        tr = self.tracks[sel[0]]
+        if self._busy and tr.cover is None:         # a save is running: leave the files alone
+            self._set_cover_panel(text="\u2026")    # (refreshed again when it finishes)
+            return
+        try:
+            entry = self._cover_entry(tr, self._panel_box)
+        except Exception:
+            entry = {"photo": None}
+        if entry is None:
+            self._set_cover_panel(text=self.t("tip_nocover"))
+        elif entry["photo"] is None:
+            self._set_cover_panel(text=self.t("tip_badimg" if _PIL_OK else "tip_nopreview"))
+        else:
+            info = f"{entry['w']} \u00d7 {entry['h']}"
+            if tr.cover is not None:
+                info += f"  \u2022  {self.t('cover_new')}"
+            self._set_cover_panel(entry["photo"], info=info)
+
     # ---- editor ------------------------------------------------------------------------
     def _on_select(self, *_):
         sel = self._selected()
@@ -2922,6 +2984,7 @@ class App:
                 self.lbl_hint.configure(text=self.t("hint_multi", n=len(sel)) if sel else self.t("hint_none"))
         finally:
             self._ed_loading = False
+        self._schedule_cover_panel()
 
     def _on_editor_change(self, field):
         if self._ed_loading:
