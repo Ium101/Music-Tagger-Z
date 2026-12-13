@@ -11,8 +11,8 @@
 
 **[English](#en)** &nbsp;|&nbsp; **[Português (BR)](#pt)**
 
-<img width="1180" height="880" alt="screenshot-dark-en" src="https://github.com/user-attachments/assets/406af7eb-1315-4e1c-b1ce-5d9ad213a6aa" />
-<img width="1180" height="880" alt="screenshot-light-pt" src="https://github.com/user-attachments/assets/1ed6705a-52e1-450f-aca2-203b76e9c62e" />
+<img width="1180" height="880" alt="screenshot-dark-en" src="https://github.com/user-attachments/assets/3d9a2afb-bf8f-4a5b-8fac-73546c62e77c" />
+<img width="1180" height="880" alt="screenshot-light-pt" src="https://github.com/user-attachments/assets/abc8af8e-72b4-4d3d-a789-a7e286e31c27" />
 
 </div>
 
