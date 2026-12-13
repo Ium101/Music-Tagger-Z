@@ -1299,10 +1299,15 @@ def build_plan(fields: dict, original: dict, aa_fallback: bool = False) -> dict:
     return plan
 
 
-def collect_audio_files(folder: str, recursive: bool) -> list:
+def collect_audio_files(folder: str, recursive: bool, cancel=None) -> list:
+    """List the audio files of *folder*. *cancel* is an optional threading.Event: when it
+    gets set the scan stops early and returns an empty list (the caller is discarding the
+    result anyway)."""
     out = []
     if recursive:
         for root, dirs, files in os.walk(folder):
+            if cancel is not None and cancel.is_set():
+                return []
             dirs[:] = [d for d in dirs if d != BACKUP_DIR_NAME and not d.startswith(".")]
             for f in files:
                 if not f.startswith(".") and f.lower().endswith(SUPPORTED_EXTS):
@@ -1310,6 +1315,8 @@ def collect_audio_files(folder: str, recursive: bool) -> list:
     else:
         try:
             for f in os.listdir(folder):
+                if cancel is not None and cancel.is_set():
+                    return []
                 p = Path(folder) / f
                 if not f.startswith(".") and f.lower().endswith(SUPPORTED_EXTS) and p.is_file():
                     out.append(p)
@@ -1423,7 +1430,7 @@ _STRINGS = {
         "hint_none": "Select a file in the list to edit it.",
         "hint_multi": "{n} files selected - use the buttons below or the album fields above.",
         "legend": ("Gold text = guessed from the filename: check it!   Empty fields are never written.\n"
-                   "Double-click: play   |   Right-click: show in folder   |   Drag: reorder"),
+                   "Double-click: play   |   Right-click: show in folder   |   Drag: reorder   |   Click a heading: sort A-Z / Z-A"),
         "st_tags": "No changes", "st_guess": "Guessed", "st_edit": "Edited",
         "st_saved": "Saved", "st_error": "Error",
         "save_all": "Save all changes", "save_sel": "Save selected",
@@ -1438,6 +1445,10 @@ _STRINGS = {
         "no_mutagen_body": "The 'mutagen' library is not installed.\n\nInstall it with:\n    pip install mutagen",
         "log_loading": "Reading tags from {n} file(s)...",
         "log_loaded": "Loaded {n} file(s).",
+        "cancel_load": "Cancel loading",
+        "log_cancelling": "Cancelling... (finishing the file being read)",
+        "log_load_cancelled": "Loading cancelled - nothing was added to the list.",
+        "log_load_error": "Loading stopped by an error: {err}",
         "log_skipped": "Skipped (unreadable): {name} - {err}",
         "log_ok": "OK       {name}",
         "log_err": "FAILED   {name} - {err}",
@@ -1480,7 +1491,7 @@ _STRINGS = {
         "hint_none": "Selecione um arquivo na lista para editá-lo.",
         "hint_multi": "{n} arquivos selecionados - use os botões abaixo ou os campos de álbum acima.",
         "legend": ("Texto dourado = adivinhado pelo nome do arquivo: confira!   Campos vazios nunca são gravados.\n"
-                   "Clique duplo: tocar   |   Botão direito: mostrar na pasta   |   Arrastar: reordenar"),
+                   "Clique duplo: tocar   |   Botão direito: mostrar na pasta   |   Arrastar: reordenar   |   Clique no título da coluna: ordenar A-Z / Z-A"),
         "st_tags": "Sem alterações", "st_guess": "Adivinhado", "st_edit": "Editado",
         "st_saved": "Salvo", "st_error": "Erro",
         "save_all": "Salvar todas as alterações", "save_sel": "Salvar selecionados",
@@ -1495,6 +1506,10 @@ _STRINGS = {
         "no_mutagen_body": "A biblioteca 'mutagen' não está instalada.\n\nInstale com:\n    pip install mutagen",
         "log_loading": "Lendo tags de {n} arquivo(s)...",
         "log_loaded": "{n} arquivo(s) carregado(s).",
+        "cancel_load": "Cancelar carregamento",
+        "log_cancelling": "Cancelando... (terminando o arquivo que está sendo lido)",
+        "log_load_cancelled": "Carregamento cancelado - nada foi adicionado à lista.",
+        "log_load_error": "O carregamento parou por causa de um erro: {err}",
         "log_skipped": "Ignorado (ilegível): {name} - {err}",
         "log_ok": "OK       {name}",
         "log_err": "FALHOU   {name} - {err}",
@@ -1632,11 +1647,15 @@ class App:
         self.tracks = []
         self._tr_widgets = []          # (widget, key, attr) for live relabelling
         self._busy = False
+        self._loading = False          # True only while a LOAD is running (saves can't be cancelled)
+        self._load_cancel = threading.Event()
+        self._base_before_load = ""    # restored if a load is cancelled
         self._ed_loading = False
         self._base_folder = ""
         self._pending = []
         self._q = queue.Queue()
-        self._custom_order = False     # True once rows were dragged by hand
+        self._custom_order = False     # True once rows were dragged by hand / sorted by a heading
+        self._sort = None              # (column, descending) while a heading sort is active
         self._drag = None
         self._tip = self._tip_after = self._tip_cell = None
 
@@ -1646,6 +1665,7 @@ class App:
         self._on_select()
         self._fit_window()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Escape>", self._cancel_load)
         self.root.after(60, self._poll)
         if os.path.isdir(self.folder_var.get().strip()):
             self.root.after(200, self._load_folder)     # rescan the last folder on startup
@@ -1832,6 +1852,9 @@ class App:
         self.btn_save_sel.pack(side="left", padx=8)
         self.progress = ttk.Progressbar(sv, mode="determinate", style="Horizontal.TProgressbar")
         self.progress.pack(side="left", fill="x", expand=True, padx=(12, 0))
+        self.btn_cancel_load = self._button(sv, "cancel_load", self._cancel_load)
+        self.btn_cancel_load.pack(side="left", padx=(8, 0))
+        self.btn_cancel_load.configure(state="disabled")
 
         self.log = tk.Text(root, height=5, bg=SURFACE, fg=TEXT, relief="flat", font=("Courier", 9),
                            highlightthickness=1, highlightbackground=BORDER, state="disabled", wrap="none")
@@ -1883,8 +1906,7 @@ class App:
                 widget.configure(**{attr: self.t(key)})
             except tk.TclError:
                 pass
-        for c in self.tree["columns"]:
-            self.tree.heading(c, text="" if c == "play" else self.t("col_" + c))
+        self._update_headings()
         self.cb_pattern.configure(values=[self.t("pat_" + k) for k in PATTERN_KEYS])
         self.cb_pattern.current(PATTERN_KEYS.index(self.pattern_key))
         self.cb_id3.configure(values=[self.t("id3_v23"), self.t("id3_v24")])
@@ -1966,7 +1988,11 @@ class App:
         })
 
     def _on_close(self):
-        if self._busy:
+        if self._loading:
+            # Loading only READS tags, so quitting in the middle is safe: stop the worker
+            # and close. (A save in progress is still protected below.)
+            self._load_cancel.set()
+        elif self._busy:
             messagebox.showinfo(self.t("busy_title"), self.t("busy_body"), parent=self.root)
             return
         self._save_cfg()
@@ -2007,23 +2033,55 @@ class App:
             messagebox.showinfo(self.t("busy_title"), self.t("busy_body"), parent=self.root)
             return
         self._busy = True
+        self._loading = True
         self._pending = []
+        self._base_before_load = self._base_folder
+        cancel = self._load_cancel = threading.Event()     # fresh flag for every load
+        self.btn_cancel_load.configure(state="normal")
         self.progress.configure(value=0, maximum=1)
         recursive = self.recursive_var.get()
         known = {str(t.path) for t in self.tracks}
 
         def worker():
-            paths = files if files is not None else collect_audio_files(base, recursive)
-            paths = [p for p in paths if str(p) not in known]
-            self._q.put(("load_start", len(paths)))
-            for n, p in enumerate(paths, 1):
-                try:
-                    self._q.put(("loaded", p, read_tags(p), base, n))
-                except Exception as e:
-                    self._q.put(("load_fail", p, str(e), n))
-            self._q.put(("load_done", len(paths)))
+            total = 0
+            try:
+                paths = files if files is not None else collect_audio_files(base, recursive, cancel)
+                paths = [p for p in paths if str(p) not in known]
+                total = len(paths)
+                if not cancel.is_set():
+                    self._q.put(("load_start", total))
+                for n, p in enumerate(paths, 1):
+                    if cancel.is_set():
+                        break
+                    try:
+                        self._q.put(("loaded", p, read_tags(p), base, n))
+                    except Exception as e:
+                        self._q.put(("load_fail", p, str(e), n))
+            except Exception as e:
+                self._q.put(("load_error", f"{type(e).__name__}: {e}"))
+            # ALWAYS end with exactly one terminal message, so the UI can never stay locked
+            self._q.put(("load_cancelled" if cancel.is_set() else "load_done", total))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _cancel_load(self, *_):
+        """Ask the running load to stop. Only loads can be cancelled - never a save. The
+        worker stops after the file it is reading; everything it read so far is thrown away,
+        so the list stays exactly as it was before the load started."""
+        if not self._loading or self._load_cancel.is_set():
+            return
+        self._load_cancel.set()
+        self.btn_cancel_load.configure(state="disabled")
+        self._log(self.t("log_cancelling"), "info")
+
+    def _finish_load_cancelled(self):
+        self._pending = []                         # discard the half-read batch
+        self._base_folder = self._base_before_load
+        self._loading = False
+        self._busy = False
+        self.btn_cancel_load.configure(state="disabled")
+        self.progress.configure(value=0)
+        self._log(self.t("log_load_cancelled"), "info")
 
     def _batch_params(self, stems):
         strip = _detect_space_numbers(stems)
@@ -2052,11 +2110,16 @@ class App:
             self.tracks.extend(batch)
             if not self._custom_order:
                 self.tracks.sort(key=lambda t: _natural_key(str(t.path)))
-            self.tracks.sort(key=lambda t: not self._has_changes(t))     # stable
+            if self._sort:
+                self.tracks = self._sorted_tracks(*self._sort)           # keep the heading sort
+            else:
+                self.tracks.sort(key=lambda t: not self._has_changes(t))     # stable
             self.tree.selection_set([])
             self._rebuild_tree()
             self.tree.selection_set([str(i) for i, t in enumerate(self.tracks) if t in chosen])
         self._busy = False
+        self._loading = False
+        self.btn_cancel_load.configure(state="disabled")
         self.progress.configure(value=0)
         self._log(self.t("log_loaded", n=len(batch)), "info")
 
@@ -2122,6 +2185,8 @@ class App:
         self.tracks = []
         self._base_folder = ""
         self._custom_order = False
+        self._sort = None
+        self._update_headings()
         self._rebuild_tree()
 
     # ---- order ---------------------------------------------------------------------------
@@ -2139,10 +2204,45 @@ class App:
         self.tree.selection_set([str(i) for i, t in enumerate(self.tracks) if t in chosen])
         self._on_select()
 
+    def _update_headings(self):
+        """Column headings: translated, clickable (sort), with an arrow on the sorted one."""
+        for c in self.tree["columns"]:
+            if c == "play":
+                self.tree.heading(c, text="")
+                continue
+            arrow = ""
+            if self._sort and self._sort[0] == c:
+                arrow = "  \u25bc" if self._sort[1] else "  \u25b2"
+            self.tree.heading(c, text=self.t("col_" + c) + arrow,
+                              command=lambda col=c: self._sort_by(col))
+
+    def _sorted_tracks(self, col, descending):
+        """self.tracks sorted by what the column SHOWS (numbers in names sort naturally:
+        2 before 10). Empty cells always stay at the bottom, whichever direction."""
+        idx = list(self.tree["columns"]).index(col)
+        filled, empty = [], []
+        for tr in self.tracks:
+            val = str(self._row_values(tr)[0][idx]).strip()
+            (filled if val else empty).append((val, tr))
+        filled.sort(key=lambda vt: _natural_key(vt[0]), reverse=descending)
+        return [tr for _, tr in filled] + [tr for _, tr in empty]
+
+    def _sort_by(self, col):
+        """Heading click: A-Z first, the next click on the same heading flips to Z-A."""
+        if col == "play" or self._busy:      # a running save/load refers to rows by position
+            return
+        descending = bool(self._sort and self._sort[0] == col and not self._sort[1])
+        self._sort = (col, descending)
+        self._custom_order = True            # new files are added at the end, not re-sorted by path
+        self._reorder(self._sorted_tracks(col, descending))
+        self._update_headings()
+        if self.tree.selection():
+            self.tree.see(self.tree.selection()[0])
+
     def _float_changed(self):
         """Files with pending changes go to the top; otherwise the order is kept."""
-        if self._busy:              # a running save refers to rows by position
-            return
+        if self._busy or self._sort:    # a running save refers to rows by position;
+            return                      # an active heading sort must not be shuffled by edits
         self._reorder(sorted(self.tracks, key=lambda t: not self._has_changes(t)))
         if self.tree.selection():
             self.tree.see(self.tree.selection()[0])
@@ -2275,6 +2375,9 @@ class App:
         rest = [tr for i, tr in enumerate(self.tracks) if i not in sel]
         at = rest.index(self.tracks[t]) + (1 if t > sel[0] else 0)
         self._custom_order = True
+        if self._sort:                      # hand-made order: drop the heading arrow
+            self._sort = None
+            self._update_headings()
         self._reorder(rest[:at] + moving + rest[at:])
         return "break"
 
@@ -2480,6 +2583,10 @@ class App:
                     self.progress.configure(value=n)
                 elif kind == "load_done":
                     self._finish_load(msg[1])
+                elif kind == "load_cancelled":
+                    self._finish_load_cancelled()
+                elif kind == "load_error":
+                    self._log(self.t("log_load_error", err=msg[1]), "err")
                 elif kind == "save_ok":
                     _, i, plan, n = msg
                     tr = self.tracks[i]
