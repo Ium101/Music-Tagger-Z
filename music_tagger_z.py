@@ -1343,7 +1343,7 @@ def _load_config() -> dict:
     try:
         p = _config_path()
         if p.exists():
-            cfg = configparser.ConfigParser()
+            cfg = configparser.ConfigParser(interpolation=None)
             cfg.read(p, encoding="utf-8")
             return dict(cfg[_INI_SECTION]) if _INI_SECTION in cfg else {}
     except Exception:
@@ -1353,7 +1353,7 @@ def _load_config() -> dict:
 
 def _save_config(data: dict) -> None:
     try:
-        cfg = configparser.ConfigParser()
+        cfg = configparser.ConfigParser(interpolation=None)
         cfg[_INI_SECTION] = {k: str(v) for k, v in data.items()}
         with open(_config_path(), "w", encoding="utf-8") as fh:
             cfg.write(fh)
@@ -1419,10 +1419,11 @@ _STRINGS = {
         "col_album": "Album", "col_albumartist": "Album artist", "col_status": "Status",
         "sec_editor": "Selected file",
         "ed_title": "Title", "ed_artists": "Artist(s) - separate with ;",
-        "swap": "Swap title / artist", "reguess": "Guess again from filename", "revert": "Revert",
+        "reguess": "Guess again from filename", "revert": "Revert",
         "hint_none": "Select a file in the list to edit it.",
         "hint_multi": "{n} files selected - use the buttons below or the album fields above.",
-        "legend": "Gold text = guessed from the filename: check it!   Empty fields are never written.",
+        "legend": ("Gold text = guessed from the filename: check it!   Empty fields are never written.\n"
+                   "Double-click: play   |   Right-click: show in folder   |   Drag: reorder"),
         "st_tags": "No changes", "st_guess": "Guessed", "st_edit": "Edited",
         "st_saved": "Saved", "st_error": "Error",
         "save_all": "Save all changes", "save_sel": "Save selected",
@@ -1441,9 +1442,10 @@ _STRINGS = {
         "log_ok": "OK       {name}",
         "log_err": "FAILED   {name} - {err}",
         "log_done": "Finished: {ok} saved, {fail} failed.",
-        "log_swap_skip": "Swap skipped (no artist): {name}",
         "pick_folder": "Choose the music folder", "pick_files": "Choose music files",
-        "tip_double": "Double-click to play", "tip_click": "Click to play",
+        "tip_double": "Double-click to play\nRight-click to show in folder",
+        "tip_click": "Click to play\nRight-click to show in folder",
+        "log_folder_err": "Could not open the folder of {name} - {err}",
         "log_play_err": "Could not play {name} - {err}",
         "credits": "Made by Ium101",
     },
@@ -1474,10 +1476,11 @@ _STRINGS = {
         "col_album": "Álbum", "col_albumartist": "Artista do álbum", "col_status": "Status",
         "sec_editor": "Arquivo selecionado",
         "ed_title": "Título", "ed_artists": "Artista(s) - separe com ;",
-        "swap": "Trocar título / artista", "reguess": "Adivinhar de novo pelo nome", "revert": "Reverter",
+        "reguess": "Adivinhar de novo pelo nome", "revert": "Reverter",
         "hint_none": "Selecione um arquivo na lista para editá-lo.",
         "hint_multi": "{n} arquivos selecionados - use os botões abaixo ou os campos de álbum acima.",
-        "legend": "Texto dourado = adivinhado pelo nome do arquivo: confira!   Campos vazios nunca são gravados.",
+        "legend": ("Texto dourado = adivinhado pelo nome do arquivo: confira!   Campos vazios nunca são gravados.\n"
+                   "Clique duplo: tocar   |   Botão direito: mostrar na pasta   |   Arrastar: reordenar"),
         "st_tags": "Sem alterações", "st_guess": "Adivinhado", "st_edit": "Editado",
         "st_saved": "Salvo", "st_error": "Erro",
         "save_all": "Salvar todas as alterações", "save_sel": "Salvar selecionados",
@@ -1496,9 +1499,10 @@ _STRINGS = {
         "log_ok": "OK       {name}",
         "log_err": "FALHOU   {name} - {err}",
         "log_done": "Concluído: {ok} salvo(s), {fail} com falha.",
-        "log_swap_skip": "Troca ignorada (sem artista): {name}",
         "pick_folder": "Escolha a pasta de músicas", "pick_files": "Escolha os arquivos de música",
-        "tip_double": "Clique duas vezes para tocar", "tip_click": "Clique para tocar",
+        "tip_double": "Clique duas vezes para tocar\nBotão direito para mostrar na pasta",
+        "tip_click": "Clique para tocar\nBotão direito para mostrar na pasta",
+        "log_folder_err": "Não foi possível abrir a pasta de {name} - {err}",
         "log_play_err": "Não foi possível tocar {name} - {err}",
         "credits": "Feito por Ium101",
     },
@@ -1615,7 +1619,8 @@ class App:
         self.recursive_var = tk.BooleanVar(value=_b("recursive", False))
         self.backup_var = tk.BooleanVar(value=_b("backup", True))
         self.clean_var = tk.BooleanVar(value=_b("clean_junk", True))
-        self.aa_var = tk.BooleanVar(value=_b("aa_fallback", False))
+        self.aa_var = tk.BooleanVar(value=_b("use_first_artist_if_album_artist_empty",
+                                              _b("aa_fallback", False)))      # aa_fallback: old name
         saved = cfg.get("new_mp3_tag_version", cfg.get("id3_new", ""))     # id3_new: old 3 / 4 form
         self.id3_var = tk.StringVar(value="4" if saved in ("ID3v2.4", "4") else "3")
         self.bulk_album = tk.StringVar()
@@ -1786,13 +1791,14 @@ class App:
         self.tree.bind("<ButtonRelease-1>", self._on_tree_release)
         self.tree.bind("<Double-Button-1>", self._on_tree_double)
         self.tree.bind("<Motion>", self._on_tree_hover)
+        self.tree.bind("<Button-3>", self._on_tree_right)
         for seq in ("<Leave>", "<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.tree.bind(seq, lambda _e: self._hide_tip())
         for tag, color in (("guess", GOLD), ("edit", ACCENT2), ("saved", GREEN), ("error", RED), ("plain", TEXT)):
             self.tree.tag_configure(tag, foreground=color)
 
         lg = tk.Frame(root, bg=BG)
-        self._label(lg, "legend").pack(side="left")
+        self._label(lg, "legend", justify="left").pack(side="left")
         self._button(lg, "clear", self._clear_list).pack(side="right", padx=(4, 0))
         self._button(lg, "remove_sel", self._remove_selected).pack(side="right", padx=4)
 
@@ -1815,8 +1821,7 @@ class App:
         ed.columnconfigure(2, weight=1)
         btns = tk.Frame(ed, bg=SURFACE)
         btns.grid(row=5, column=0, columnspan=4, sticky="w", padx=10, pady=(2, 8))
-        self._button(btns, "swap", self._swap_selected).pack(side="left", padx=(0, 6))
-        self._button(btns, "reguess", self._reguess_selected).pack(side="left", padx=6)
+        self._button(btns, "reguess", self._reguess_selected).pack(side="left", padx=(0, 6))
         self._button(btns, "revert", self._revert_selected).pack(side="left", padx=6)
 
         # -- save row + progress + log
@@ -1956,7 +1961,8 @@ class App:
             "lang": self.lang, "theme": self.theme_var.get(), "pattern": self.pattern_key,
             "last_folder": self.folder_var.get(), "recursive": self.recursive_var.get(),
             "backup": self.backup_var.get(), "clean_junk": self.clean_var.get(),
-            "aa_fallback": self.aa_var.get(), "new_mp3_tag_version": f"ID3v2.{self.id3_var.get()}",
+            "use_first_artist_if_album_artist_empty": self.aa_var.get(),
+            "new_mp3_tag_version": f"ID3v2.{self.id3_var.get()}",
         })
 
     def _on_close(self):
@@ -2171,6 +2177,66 @@ class App:
 
         threading.Thread(target=wait, daemon=True).start()
 
+    def _show_in_folder(self, i: int):
+        """Open the system file manager with this file selected."""
+        path = Path(os.path.abspath(self.tracks[i].path))
+
+        def fail(err):
+            self._q.put(("folder_fail", path.name, str(err)))
+
+        if not path.parent.is_dir():
+            fail("folder not found")
+            return
+        if os.name == "nt":
+            try:
+                if path.is_file():
+                    subprocess.Popen(f'explorer /select,"{path}"')     # quotes are required here
+                else:
+                    os.startfile(str(path.parent))
+            except OSError as e:
+                fail(e)
+            return
+
+        def work():
+            quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+            try:
+                if sys.platform == "darwin":
+                    subprocess.run(["open", "-R", str(path)], **quiet)
+                    return
+                if path.is_file():
+                    # the standard Linux request (Dolphin, Nautilus, Nemo, Thunar...)
+                    if shutil.which("dbus-send") and subprocess.run(
+                            ["dbus-send", "--session", "--print-reply",
+                             "--dest=org.freedesktop.FileManager1", "--type=method_call",
+                             "/org/freedesktop/FileManager1",
+                             "org.freedesktop.FileManager1.ShowItems",
+                             f"array:string:{path.as_uri()}", "string:"], **quiet).returncode == 0:
+                        return
+                    for manager in ("dolphin", "nautilus"):
+                        if shutil.which(manager):
+                            subprocess.Popen([manager, "--select", str(path)],
+                                             start_new_session=True, **quiet)
+                            return
+                # last resort: open the folder, without selecting the file
+                code = subprocess.run(["xdg-open", str(path.parent)], **quiet).returncode
+                if code:
+                    fail(f"xdg-open exit code {code}")
+            except OSError as e:
+                fail(e)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_tree_right(self, event):
+        row, _ = self._cell_at(event)
+        if row is None or self._drag:
+            return None
+        self._hide_tip(forget=False)
+        if row not in self.tree.selection():
+            self.tree.selection_set(row)
+            self.tree.focus(row)
+        self._show_in_folder(int(row))
+        return "break"
+
     def _on_tree_press(self, event):
         self._hide_tip(forget=False)
         self._drag = None
@@ -2247,7 +2313,7 @@ class App:
         self._tip = tip = tk.Toplevel(self.root)
         tip.wm_overrideredirect(True)
         tk.Label(tip, text=self.t(key), bg=SURFACE, fg=TEXT, font=UI_FONT(9), padx=8, pady=3,
-                 highlightthickness=1, highlightbackground=ACCENT).pack()
+                 highlightthickness=1, highlightbackground=ACCENT, justify="left").pack()
         tip.wm_geometry(f"+{x + 14}+{y + 18}")
 
     def _hide_tip(self, forget=True):
@@ -2315,19 +2381,6 @@ class App:
             self.bulk_album.set(self.tracks[pool[0]].path.parent.name)
         elif self.folder_var.get().strip():
             self.bulk_album.set(Path(self.folder_var.get().strip()).name)
-
-    def _swap_selected(self):
-        for i in self._selected():
-            tr = self.tracks[i]
-            if not tr.fields["artists"].strip():
-                self._log(self.t("log_swap_skip", name=tr.path.name), "err")
-                continue
-            tr.fields["title"], tr.fields["artists"] = tr.fields["artists"], tr.fields["title"]
-            tr.guessed -= {"title", "artists"}
-            tr.edited, tr.saved, tr.error = True, False, ""
-            self._refresh_row(i)
-        self._on_select()
-        self._float_changed()
 
     def _reguess_selected(self):
         if not self.tracks:
@@ -2449,6 +2502,8 @@ class App:
                     self._log(self.t("log_done", ok=msg[1], fail=msg[2]), "ok" if not msg[2] else "err")
                     self._on_select()
                     self._float_changed()
+                elif kind == "folder_fail":
+                    self._log(self.t("log_folder_err", name=msg[1], err=msg[2]), "err")
                 elif kind == "play_fail":
                     self._log(self.t("log_play_err", name=msg[1], err=msg[2]), "err")
         except queue.Empty:
