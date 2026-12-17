@@ -1677,9 +1677,15 @@ _STRINGS = {
         "col_cover": "Cover", "cover_new": "New", "cover_yes": "Yes", "cover_no": "No",
         "cover_image": "Cover image", "cover_none": "No image chosen",
         "cover_choose": "Choose image...", "pick_image": "Choose the cover image",
-        "cover_reset": "Reset image", "cover_apply": "Apply to all selected",
+        "cover_reset": "Reset image",
         "nosel_title": "Nothing selected",
-        "cover_need_sel": "Select one or more files in the list first, then apply the cover.",
+        "apply_need_sel": "Select one or more files in the list first.",
+        "apply_nothing_title": "Nothing to apply",
+        "apply_nothing_body": "Fill in the album and/or album artist, or choose a cover image, first.",
+        "apply_no_files": "The list is empty - load some files first.",
+        "apply_all_title": "Apply to ALL files?",
+        "apply_all_body": "This sets the values below on ALL {n} file(s) in the list:\n\n{what}\n\nNothing is written to the files until you click Save.",
+        "log_bulk_applied": "Applied to {n} file(s) - click Save to write it.",
         "img_err_title": "Image not usable",
         "img_err_type": "Only JPEG and PNG images are supported.",
         "img_err_big": "The image is larger than 20 MB.",
@@ -1756,9 +1762,15 @@ _STRINGS = {
         "col_cover": "Capa", "cover_new": "Nova", "cover_yes": "Sim", "cover_no": "Não",
         "cover_image": "Imagem de capa", "cover_none": "Nenhuma imagem escolhida",
         "cover_choose": "Escolher imagem...", "pick_image": "Escolha a imagem de capa",
-        "cover_reset": "Redefinir imagem", "cover_apply": "Aplicar a todos os selecionados",
+        "cover_reset": "Redefinir imagem",
         "nosel_title": "Nada selecionado",
-        "cover_need_sel": "Selecione um ou mais arquivos na lista primeiro e depois aplique a capa.",
+        "apply_need_sel": "Selecione um ou mais arquivos na lista primeiro.",
+        "apply_nothing_title": "Nada para aplicar",
+        "apply_nothing_body": "Preencha o álbum e/ou o artista do álbum, ou escolha uma imagem de capa, primeiro.",
+        "apply_no_files": "A lista está vazia - carregue alguns arquivos primeiro.",
+        "apply_all_title": "Aplicar a TODOS os arquivos?",
+        "apply_all_body": "Isto define os valores abaixo em TODOS os {n} arquivo(s) da lista:\n\n{what}\n\nNada é gravado nos arquivos até você clicar em Salvar.",
+        "log_bulk_applied": "Aplicado em {n} arquivo(s) - clique em Salvar para gravar.",
         "img_err_title": "Imagem inválida",
         "img_err_type": "Só imagens JPEG e PNG são aceitas.",
         "img_err_big": "A imagem tem mais de 20 MB.",
@@ -2099,17 +2111,23 @@ class App:
         self._label(sec, "album", bg=SURFACE).grid(row=1, column=0, sticky="w", padx=(10, 4), pady=(0, 8))
         self._entry(sec, self.bulk_album, 28).grid(row=1, column=1, sticky="ew", pady=(0, 8), ipady=2)
         self._label(sec, "album_artist", bg=SURFACE).grid(row=1, column=2, sticky="w", padx=(14, 4), pady=(0, 8))
-        self._entry(sec, self.bulk_aa, 24).grid(row=1, column=3, sticky="ew", pady=(0, 8), ipady=2)
-        self._button(sec, "apply_all", lambda: self._apply_bulk(False)).grid(row=1, column=4, padx=(12, 2), pady=(0, 8))
-        self._button(sec, "apply_sel", lambda: self._apply_bulk(True)).grid(row=1, column=5, padx=2, pady=(0, 8))
-        self._button(sec, "album_from_folder", self._album_from_folder).grid(row=1, column=6, padx=(2, 10), pady=(0, 8))
+        # The album-artist field also covers column 4 (nothing sits there in this row), so the
+        # two button rows line up on the right: column 5 = helpers (from folder / reset image),
+        # column 6 = the two "apply" actions. sticky="ew" gives buttons stacked in a column one width.
+        self._entry(sec, self.bulk_aa, 24).grid(row=1, column=3, columnspan=2, sticky="ew", padx=(0, 10),
+                                                pady=(0, 8), ipady=2)
+        self._button(sec, "album_from_folder", self._album_from_folder).grid(row=1, column=5, sticky="ew",
+                                                                              padx=2, pady=(0, 8))
+        self._button(sec, "apply_all", lambda: self._apply_to(False)).grid(row=1, column=6, sticky="ew",
+                                                                            padx=(2, 10), pady=(0, 8))
         self._label(sec, "cover_image", bg=SURFACE).grid(row=2, column=0, sticky="w", padx=(10, 4), pady=(0, 8))
         self.cover_entry = self._entry(sec, self.cover_var, 28)
         self.cover_entry.configure(state="readonly", readonlybackground=SURFACE)
         self.cover_entry.grid(row=2, column=1, columnspan=3, sticky="ew", pady=(0, 8), ipady=2)
         self._button(sec, "cover_choose", self._choose_cover).grid(row=2, column=4, padx=(12, 2), pady=(0, 8))
-        self._button(sec, "cover_reset", self._reset_cover).grid(row=2, column=5, padx=2, pady=(0, 8))
-        self._button(sec, "cover_apply", self._apply_cover).grid(row=2, column=6, padx=(2, 10), pady=(0, 8))
+        self._button(sec, "cover_reset", self._reset_cover).grid(row=2, column=5, sticky="ew", padx=2, pady=(0, 8))
+        self._button(sec, "apply_sel", lambda: self._apply_to(True)).grid(row=2, column=6, sticky="ew",
+                                                                           padx=(2, 10), pady=(0, 8))
         sec.columnconfigure(1, weight=1)
         sec.columnconfigure(3, weight=1)
 
@@ -3001,21 +3019,6 @@ class App:
         self.ed_entries[field].configure(fg=TEXT)
         self._refresh_row(sel[0])
 
-    def _apply_bulk(self, only_selected: bool):
-        album, aa = self.bulk_album.get().strip(), self.bulk_aa.get().strip()
-        for i in self._targets(only_selected):
-            tr = self.tracks[i]
-            for f, v in (("album", album), ("albumartist", aa)):
-                if v:
-                    tr.fields[f] = v
-                    tr.guessed.discard(f)
-                    tr.edited = True
-                    tr.saved = False
-                    tr.error = ""
-            self._refresh_row(i)
-        self._on_select()
-        self._float_changed()
-
     # ---- cover image ---------------------------------------------------------------------
     def _refresh_cover_label(self):
         c = self._cover
@@ -3054,30 +3057,51 @@ class App:
         self._refresh_cover_label()
         self._save_cfg()
 
-    def _apply_cover(self):
-        """Mark the chosen image as the new front cover of the SELECTED files (only those).
-        It is only written when you click Save (same checks and backups as the tags)."""
+    def _apply_to(self, only_selected: bool):
+        """Apply everything set in the "Album info and cover image" box - album, album artist and,
+        if one is chosen, the cover - to the SELECTED files or to ALL files in the list.
+        Empty fields are ignored. Applying to ALL asks for confirmation first. Nothing reaches
+        the music files until Save (same checks and backups as the tags)."""
         if self._busy:                       # a running load/save refers to rows by position
             messagebox.showinfo(self.t("busy_title"), self.t("busy_body"), parent=self.root)
             return
-        targets = self._selected()
+        targets = self._targets(only_selected)
         if not targets:
-            messagebox.showinfo(self.t("nosel_title"), self.t("cover_need_sel"), parent=self.root)
+            messagebox.showinfo(self.t("nosel_title") if only_selected else self.t("apply_nothing_title"),
+                                self.t("apply_need_sel" if only_selected else "apply_no_files"),
+                                parent=self.root)
             return
-        if self._cover is None and not self._choose_cover():
+        album, aa, cover = self.bulk_album.get().strip(), self.bulk_aa.get().strip(), self._cover
+        if not (album or aa or cover):
+            messagebox.showinfo(self.t("apply_nothing_title"), self.t("apply_nothing_body"), parent=self.root)
             return
-        cover, done = self._cover, 0
+        if not only_selected:                # the risky one: make the user confirm
+            what = "\n".join(f"  - {self.t(key)}: {val}" for key, val in
+                             (("album", album), ("album_artist", aa),
+                              ("cover_image", cover["name"] if cover else "")) if val)
+            if not messagebox.askyesno(self.t("apply_all_title"),
+                                       self.t("apply_all_body", n=len(targets), what=what),
+                                       icon="warning", default="no", parent=self.root):
+                return
+        cover_done = 0
         for i in targets:
             tr = self.tracks[i]
-            if tr.kind == "asf":
-                self._log(self.t("log_cover_skipped", name=tr.path.name), "err")
-                continue
-            tr.cover = cover
-            tr.edited, tr.saved, tr.error = True, False, ""
+            for f, v in (("album", album), ("albumartist", aa)):
+                if v:
+                    tr.fields[f] = v
+                    tr.guessed.discard(f)
+                    tr.edited, tr.saved, tr.error = True, False, ""
+            if cover is not None:
+                if tr.kind == "asf":
+                    self._log(self.t("log_cover_skipped", name=tr.path.name), "err")
+                else:
+                    tr.cover = cover
+                    tr.edited, tr.saved, tr.error = True, False, ""
+                    cover_done += 1
             self._refresh_row(i)
-            done += 1
-        if done:
-            self._log(self.t("log_cover_applied", name=cover["name"], n=done), "info")
+        self._log(self.t("log_bulk_applied", n=len(targets)), "info")
+        if cover_done:
+            self._log(self.t("log_cover_applied", name=cover["name"], n=cover_done), "info")
         self._on_select()
         self._float_changed()
 
